@@ -1,0 +1,6 @@
+{
+	"name": "check_network",
+	"version": "1.0.0",
+	"entry": "check_network.ts",
+	"hash": "1b78074933f4aaccacb4400d61b5cdb00ee1914572bae1770bd36d96d6363f66"
+}
