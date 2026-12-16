@@ -1,0 +1,6 @@
+{
+	"name": "check_swap",
+	"version": "1.0.0",
+	"entry": "check_swap.ts",
+	"hash": "720ac878003e47251aabe13750253a4c1c3c0930d46993b679dd7fcdf0a8e990"
+}
