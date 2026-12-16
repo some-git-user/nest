@@ -1,0 +1,6 @@
+{
+	"name": "check_docker_stats",
+	"version": "1.0.0",
+	"entry": "check_docker_stats.ts",
+	"hash": "0cc5ec82a58a121403be237243e5f60b53527f0afcee39576ae0550d7b368216"
+}
