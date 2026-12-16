@@ -1,0 +1,6 @@
+{
+	"name": "check_ntp",
+	"version": "1.0.0",
+	"entry": "check_ntp.ts",
+	"hash": "1ccdf04bb35fce0a23417568c1f5616c4c062e8dcd90df190f4a3ead9a04d26f"
+}
