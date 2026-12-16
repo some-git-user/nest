@@ -1,0 +1,6 @@
+{
+	"name": "check_disk_usage",
+	"version": "1.0.0",
+	"entry": "check_disk_usage.ts",
+	"hash": "a8b9fa27904163fe1712f311f4e6137520d3190e33c9364adcf71565b0467e35"
+}
