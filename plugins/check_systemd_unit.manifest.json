@@ -1,0 +1,6 @@
+{
+	"name": "check_systemd_unit",
+	"version": "1.0.0",
+	"entry": "check_systemd_unit.ts",
+	"hash": "52a3a0bc0b643db02c2e75fb7bcd5238877914812737d4b76b671cdee84f7120"
+}
