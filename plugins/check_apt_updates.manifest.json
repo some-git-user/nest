@@ -1,0 +1,6 @@
+{
+	"name": "check_apt_updates",
+	"version": "1.0.0",
+	"entry": "check_apt_updates.ts",
+	"hash": "ec42f3e53ccd73017788a41b6b43273b96da3d2b395295e4008b5aa8c2a17564"
+}
