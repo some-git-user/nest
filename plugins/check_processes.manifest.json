@@ -1,0 +1,6 @@
+{
+	"name": "check_processes",
+	"version": "1.0.0",
+	"entry": "check_processes.ts",
+	"hash": "cd6e0181f3e086e588018e6cda87923d75af2722d25b7bec72c150e1a6d27e9d"
+}
