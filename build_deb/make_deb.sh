@@ -35,7 +35,9 @@ cp nest.conf "$BUILD_DIR/etc/nest/nest.conf"
 # Set permissions
 chmod 755 "$BUILD_DIR/DEBIAN/postinst"
 chmod 755 "$BUILD_DIR/usr/bin/nest"
-chmod 640 "$BUILD_DIR/lib/systemd/system/nest.service"
+# Unit files in /usr/lib must be world-readable (0644) or systemd warns at
+# boot ("marked world-inaccessible"). Secrets live in nest.conf (0600), not here.
+chmod 644 "$BUILD_DIR/lib/systemd/system/nest.service"
 chmod 600 "$BUILD_DIR/etc/nest/nest.conf"
 
 # Create control file
