@@ -546,7 +546,11 @@ describe('checkSmartStatus Plugin', () => {
 			expect(result.message).toContain('Failed to parse smartctl output');
 		});
 
-		it('should handle command execution error with partial JSON output', async () => {
+		it('should return UNKNOWN when the JSON carries only an exit status', async () => {
+			// smartctl emits valid JSON even when it never opened the device. A
+			// payload with no device, no model and no smart_status is not a
+			// healthy disk; this used to fall through to "OK: Disk health is
+			// good" with exit code 0.
 			const partialJson = '{"smartctl": {"exit_status": 1}}';
 			const result = await checkSmartStatus({
 				device: '/dev/nvme0n1',
@@ -559,8 +563,181 @@ describe('checkSmartStatus Plugin', () => {
 				}),
 			});
 
-			// Should parse the partial JSON and continue
+			expect(result.code).toBe(NagiosReturnCodes.UNKNOWN);
+			expect(result.message).toContain('no SMART data');
+		});
+
+		it('should return UNKNOWN for an absent device, not OK', async () => {
+			// Real smartctl 7.4 output shape for a device that does not exist:
+			// exit_status 2, an error message, and nothing else.
+			const result = await checkSmartStatus({
+				device: '/dev/sdz',
+				execFile: jest.fn().mockReturnValue(
+					JSON.stringify({
+						json_format_version: [1, 0],
+						smartctl: {
+							version: [7, 4],
+							exit_status: 2,
+							messages: [
+								{
+									string:
+										'Smartctl open device: /dev/sdz failed: No such device',
+									severity: 'error',
+								},
+							],
+						},
+					}),
+				),
+			});
+
+			expect(result.code).toBe(NagiosReturnCodes.UNKNOWN);
+			expect(result.message).toContain('/dev/sdz');
+			expect(result.message).toContain('No such device');
+			expect(result.message).not.toContain('Disk health is good');
+		});
+
+		it('should still report OK for a healthy drive whose exit status is non-zero', async () => {
+			// The guard must not key off exit_status. A healthy NVMe reports 4
+			// here because its firmware refuses the self-test log read; a disk
+			// behind an unrecognised USB bridge reports 1. Alerting on those
+			// would flag every healthy device of those kinds.
+			const result = await checkSmartStatus({
+				device: '/dev/nvme0n1',
+				execFile: jest.fn().mockReturnValue(
+					JSON.stringify({
+						json_format_version: [1, 0],
+						smartctl: {
+							version: [7, 4],
+							exit_status: 4,
+							messages: [
+								{
+									string: 'Read Self-test Log failed: Invalid Field in Command',
+									severity: 'error',
+								},
+							],
+						},
+						device: {name: '/dev/nvme0n1', type: 'nvme', protocol: 'NVMe'},
+						model_name: 'Samsung SSD 980 500GB',
+						smart_status: {passed: true, nvme: {value: 0}},
+						temperature: {current: 28},
+					}),
+				),
+			});
+
 			expect(result.code).toBe(NagiosReturnCodes.OK);
+			expect(result.message).toContain('Disk health is good');
+		});
+
+		it('should return UNKNOWN for an identified ATA disk whose SMART data is unreadable', async () => {
+			// smartctl reports device and model_name as soon as the node opens,
+			// but smart_status only when the health read succeeded. A drive with
+			// SMART switched off in the BIOS (or a bridge that answers IDENTIFY
+			// but fails SMART READ DATA) is completely unmonitored, so it must
+			// not be reported as healthy.
+			const result = await checkSmartStatus({
+				device: '/dev/sda',
+				execFile: jest.fn().mockReturnValue(
+					JSON.stringify({
+						json_format_version: [1, 0],
+						smartctl: {
+							version: [7, 4],
+							exit_status: 4,
+							messages: [
+								{
+									string: 'SMART Enabled Feature is not supported',
+									severity: 'error',
+								},
+							],
+						},
+						device: {name: '/dev/sda', type: 'sat', protocol: 'ATA'},
+						model_name: 'WDC WD10EZEX-00BN5A0',
+						serial_number: 'WD-WCAV2A999999',
+						firmware_version: '01.01A03',
+						smart_support: {enabled: false},
+						temperature: {current: 30},
+					}),
+				),
+			});
+
+			expect(result.code).toBe(NagiosReturnCodes.UNKNOWN);
+			expect(result.message).toContain('no SMART data');
+			expect(result.message).toContain('/dev/sda');
+			expect(result.message).not.toContain('Disk health is good');
+		});
+
+		it('should return UNKNOWN for an identified NVMe whose health log read failed', async () => {
+			// Same shape on NVMe: identity succeeds, the health-log read does not.
+			const result = await checkSmartStatus({
+				device: '/dev/nvme0n1',
+				execFile: jest.fn().mockImplementation(() => {
+					throw {
+						stdout: JSON.stringify({
+							json_format_version: [1, 0],
+							smartctl: {version: [7, 4], exit_status: 4},
+							device: {name: '/dev/nvme0n1', type: 'nvme', protocol: 'NVMe'},
+							model_name: 'Samsung SSD 980 500GB',
+							firmware_version: '2B0QFXW7',
+						}),
+						stderr: '',
+						status: 4,
+					};
+				}),
+			});
+
+			expect(result.code).toBe(NagiosReturnCodes.UNKNOWN);
+			expect(result.message).toContain('no SMART data');
+			expect(result.message).not.toContain('Disk health is good');
+		});
+
+		it('should treat SMART attributes alone as data being present', async () => {
+			// The guard stays conservative for payloads that carry no
+			// smart_status but do report measured attributes, so exotic firmware
+			// is not flagged as unmonitored.
+			const result = await checkSmartStatus({
+				device: '/dev/sda',
+				execFile: jest.fn().mockReturnValue(
+					JSON.stringify({
+						json_format_version: [1, 0],
+						smartctl: {version: [7, 4], exit_status: 4},
+						device: {name: '/dev/sda', type: 'sat', protocol: 'ATA'},
+						model_name: 'Legacy Disk',
+						ata_smart_attributes: {
+							table: [
+								{
+									id: 5,
+									name: 'Reallocated_Sector_Ct',
+									value: 100,
+									worst: 100,
+									thresh: 10,
+									parsed: 0,
+								},
+							],
+						},
+					}),
+				),
+			});
+
+			expect(result.code).toBe(NagiosReturnCodes.OK);
+		});
+
+		it('should report CRITICAL, not UNKNOWN, when the disk is failing', async () => {
+			// A failing disk has no temperature and no attributes, so it must not
+			// be swallowed by the missing-data guard.
+			const result = await checkSmartStatus({
+				device: '/dev/sda',
+				execFile: jest.fn().mockReturnValue(
+					JSON.stringify({
+						json_format_version: [1, 0],
+						smartctl: {version: [7, 4], exit_status: 8},
+						device: {name: '/dev/sda', type: 'sat', protocol: 'ATA'},
+						model_name: 'ST5000LM000',
+						smart_status: {passed: false},
+					}),
+				),
+			});
+
+			expect(result.code).toBe(NagiosReturnCodes.CRITICAL);
+			expect(result.message).toContain('DISK FAILING');
 		});
 
 		it('should use provided execFile function', async () => {

@@ -298,13 +298,48 @@ export const checkSmartStatus = (params: {
 				parsed: number;
 			}>;
 		};
-		exit_status?: number;
-		messages?: Array<{string: string; severity: string}>;
+		smartctl?: {
+			version?: [number, number];
+			exit_status?: number;
+			messages?: Array<{string: string; severity: string}>;
+		};
 	};
 
 	const deviceType = json.device?.type || 'unknown';
 	const deviceName = json.device?.name || device;
 	const modelName = json.model_name || 'Unknown';
+
+	// smartctl answers with valid JSON even when it could not read the device,
+	// and in that case it reports no health data at all. Health data is the only
+	// reliable signal that anything was measured: exit_status is non-zero for
+	// plenty of healthy drives (a USB bridge it does not recognise, or a self-test
+	// log the firmware refuses to return), so treating a non-zero exit status as a
+	// failure alerts on every such disk.
+	//
+	// The guard must key off the health fields, not off device or model_name:
+	// smartctl reports those as soon as the device node opens, while smart_status
+	// only appears when the health-status read succeeded. A drive with SMART
+	// switched off in the BIOS, or a bridge that answers IDENTIFY but fails SMART
+	// READ DATA, therefore still looks identified - and used to fall through to
+	// `smart_status?.passed ?? true` and report "OK: Disk health is good" with
+	// exit code 0 while being completely unmonitored.
+	const hasHealthData =
+		json.smart_status !== undefined ||
+		json.nvme_smart_health_information_log !== undefined ||
+		json.ata_smart_attributes !== undefined;
+	if (!hasHealthData) {
+		const detail = (json.smartctl?.messages ?? [])
+			.filter((m) => m.severity === 'error')
+			.map((m) => m.string)
+			.join('; ');
+		return {
+			message: `UNKNOWN: smartctl returned no SMART data for ${deviceName}${
+				detail ? ` (${detail})` : ''
+			}. The device may be absent, not SMART-capable, or have SMART disabled.`,
+			code: NagiosReturnCodes.UNKNOWN,
+			performanceData: [],
+		};
+	}
 
 	// Determine return code based on JSON data
 	let returnCode: NagiosReturnCode = NagiosReturnCodes.OK;
