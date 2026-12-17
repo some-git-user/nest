@@ -31,9 +31,9 @@ Description:
 
 Examples:
     $0 check-test nagiosReturnMessage=Test nagiosReturnValue=1 performanceData=true
-    NEST_HOST=192.168.1.10 NEST_API_KEY=topsecret $0 check-debian-eol warningEolRemainingDays=90 criticalEolRemainingDays=30
-    NEST_HOST=192.168.1.10 NEST_API_KEY=topsecret $0 nagios/honey-pot
-    NEST_HOST=192.168.1.10 NEST_API_KEY=topsecret $0 /nagios
+    NEST_HOST=192.168.1.10 NEST_API_KEY=\$NEST_API_KEY $0 check-debian-eol warningEolRemainingDays=90 criticalEolRemainingDays=30
+    NEST_HOST=192.168.1.10 NEST_API_KEY=\$NEST_API_KEY $0 nagios/honey-pot
+    NEST_HOST=192.168.1.10 NEST_API_KEY=\$NEST_API_KEY $0 /nagios
     $0 --local-config test_perfdata
     $0 --unified
 
@@ -48,9 +48,9 @@ Environment variables:
 
 Notes:
         - You can set env vars before the script command:
-            NEST_HOST=192.168.1.10 NEST_API_KEY=topsecret $0 check-debian-eol
+            NEST_HOST=192.168.1.10 NEST_API_KEY=\$NEST_API_KEY $0 check-debian-eol
         - You can also pass supported NEST_* assignments as leading arguments:
-            $0 NEST_HOST=192.168.1.10 NEST_API_KEY=topsecret check-debian-eol
+            $0 NEST_HOST=192.168.1.10 NEST_API_KEY=\$NEST_API_KEY check-debian-eol
     - Command routing rules:
       - Starts with /: used as exact route path
       - Contains / but no leading /: treated as route path (a leading / is added)

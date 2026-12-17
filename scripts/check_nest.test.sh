@@ -119,6 +119,18 @@ assert_output_contains() {
     fi
 }
 
+assert_output_not_contains() {
+    local needle="$1"
+    local output="$2"
+    local message="$3"
+
+    if grep -Fq -- "$needle" <(printf '%s\n' "$output"); then
+        printf 'FAIL: %s\nUnexpected substring: %s\n' "$message" "$needle" >&2
+        printf 'Captured output:\n%s\n' "$output" >&2
+        exit 1
+    fi
+}
+
 run_check() {
     local output
     set +e
@@ -137,6 +149,12 @@ assert_equals "1" "$RUN_STATUS" "returns error status when no command is provide
 run_check "$TARGET_SCRIPT" --help
 assert_output_contains "Examples:" "$RUN_OUTPUT" "prints examples in help output"
 assert_equals "1" "$RUN_STATUS" "returns status 1 for explicit help"
+
+run_check env NEST_API_KEY="leaked-secret-value" API_KEY="leaked-secret-value" "$TARGET_SCRIPT" --help
+assert_output_not_contains "leaked-secret-value" "$RUN_OUTPUT" \
+    "help does not expand the caller's API key into plugin output"
+assert_output_contains 'NEST_API_KEY=$NEST_API_KEY' "$RUN_OUTPUT" \
+    "help keeps the API key example as a literal placeholder"
 
 run_check env MOCK_RESPONSE="VALID_JSON:test|0|load=1;;;;" "$TARGET_SCRIPT" check-test nagiosReturnMessage=test nagiosReturnValue=0 performanceData=true code=3
 assert_equals "test | code=0 load=1;;;;" "$RUN_OUTPUT" "formats Nagios output with perfdata"
