@@ -52,6 +52,105 @@ describe('cli runCli', () => {
 		expect(runCli(['/usr/bin/nest'], log)).toBe(false);
 	});
 
+	// The packaged SEA binary reports argv[1] as the executable itself, so the
+	// real argv is [execPath, execPath, ...args]. Modelling argv as
+	// [execPath, ...args] let the CLI ship broken: every command resolved to
+	// "Unknown command: /usr/bin/nest". These tests pin the real shape.
+	test('runs plugins hash with the real SEA argv shape', () => {
+		runPluginsHash.mockReturnValue({
+			manifests: [],
+			warnings: [],
+			changes: 0,
+		});
+
+		const handled = runCli(
+			['/usr/bin/nest', '/usr/bin/nest', 'plugins', 'hash'],
+			log,
+			'/usr/bin/nest',
+		);
+
+		expect(handled).toBe(true);
+		expect(lines.join('\n')).toContain('All hashes already up to date.');
+		expect(lines.join('\n')).not.toContain('Unknown command');
+	});
+
+	test('runs help with the real SEA argv shape', () => {
+		expect(
+			runCli(['/usr/bin/nest', '/usr/bin/nest', 'help'], log, '/usr/bin/nest'),
+		).toBe(true);
+		expect(lines.join('\n')).toContain('Usage:');
+	});
+
+	test('starts the server for a bare SEA start with a duplicated exec path', () => {
+		expect(
+			runCli(['/usr/bin/nest', '/usr/bin/nest'], log, '/usr/bin/nest'),
+		).toBe(false);
+		expect(lines).toEqual([]);
+	});
+
+	test('runs a command after the --configPath server flag', () => {
+		runPluginsHash.mockReturnValue({
+			manifests: [],
+			warnings: [],
+			changes: 0,
+		});
+
+		const handled = runCli(
+			[
+				'/usr/bin/nest',
+				'--configPath',
+				'/etc/nest/nest.conf',
+				'plugins',
+				'hash',
+			],
+			log,
+			'/usr/bin/nest',
+		);
+
+		expect(handled).toBe(true);
+		expect(lines.join('\n')).not.toContain('Unknown command');
+	});
+
+	test('runs a command after --configPath with the duplicated SEA exec path', () => {
+		runPluginsHash.mockReturnValue({
+			manifests: [],
+			warnings: [],
+			changes: 0,
+		});
+
+		const handled = runCli(
+			[
+				'/usr/bin/nest',
+				'/usr/bin/nest',
+				'--configPath',
+				'/etc/nest/nest.conf',
+				'plugins',
+				'hash',
+			],
+			log,
+			'/usr/bin/nest',
+		);
+
+		expect(handled).toBe(true);
+		expect(lines.join('\n')).not.toContain('Unknown command');
+	});
+
+	test('still starts the server when only --configPath is present', () => {
+		expect(
+			runCli(
+				[
+					'/usr/bin/nest',
+					'/usr/bin/nest',
+					'--configPath',
+					'/etc/nest/nest.conf',
+				],
+				log,
+				'/usr/bin/nest',
+			),
+		).toBe(false);
+		expect(lines).toEqual([]);
+	});
+
 	test('returns false when only server flags are present', () => {
 		expect(
 			runCli(['/usr/bin/nest', '--configPath', '/etc/nest/nest.conf'], log),

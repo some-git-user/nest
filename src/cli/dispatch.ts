@@ -34,20 +34,26 @@ const KNOWN_COMMANDS = new Set(['plugins', 'help', '--help', '-h']);
 // `help`, `--help`, `-h`) never match, so stripping these is unambiguous.
 const SCRIPT_PATH = /\.[cm]?[jt]sx?$/;
 
+// argv[1] is not a user argument when it is the interpreter/executable or the
+// script it was told to run. The packaged SEA binary reports argv[1] as the exec
+// path rather than a script, so matching the exec path is required, not optional.
+// Without it `nest plugins hash` reads `/usr/bin/nest` as the command and reports
+// "Unknown command", which is how the packaged CLI shipped broken.
+const isLauncherArg = (arg: string, execPath: string): boolean =>
+	arg === execPath || SCRIPT_PATH.test(arg);
+
 /**
- * Reduce `process.argv` to just the command tokens.
+ * Drop the leading executable and script from `process.argv`.
  *
- * The offset differs between a packaged SEA binary (`argv = [execPath, ...args]`)
- * and development (`argv = [node, script, ...args]`). Drop the leading executable
- * and, when present, a leading script path. The script extension varies by how the
- * server is launched — compiled `.js` (`node dist/server.js`) or on-the-fly `.ts`
- * (`tsx src/server-preload.ts` under nodemon) — so match any JS/TS extension, not
- * just `.js`. What remains are the command tokens, or flags such as `--configPath`
- * that belong to the server rather than the CLI.
+ * Development launches as `argv = [node, script, ...args]`, so argv[1] is a
+ * script path. The packaged SEA binary reports argv[1] as the executable itself,
+ * which is why matching `execPath` is required in addition to the script
+ * extension. Only argv[1] is removed: argv[0] is dropped by the caller, and a
+ * second script-looking element would be a real argument.
  */
-const commandTokens = (argv: string[]): string[] => {
+const commandTokens = (argv: string[], execPath: string): string[] => {
 	const tokens = argv.slice(1);
-	if (tokens.length > 0 && SCRIPT_PATH.test(tokens[0])) {
+	if (tokens.length > 0 && isLauncherArg(tokens[0], execPath)) {
 		return tokens.slice(1);
 	}
 
@@ -57,19 +63,33 @@ const commandTokens = (argv: string[]): string[] => {
 export const runCli = (
 	argv: string[],
 	log: (line: string) => void = (line) => console.log(line),
+	execPath: string = process.execPath,
 ): boolean => {
-	const args = commandTokens(argv);
+	const tokens = commandTokens(argv, execPath);
+
+	// Server flags such as `--configPath /etc/nest/nest.conf` are consumed by the
+	// config loader, not by the CLI. Skip them so `nest --configPath X plugins
+	// hash` still runs the command. A flag that takes a separate value is
+	// identified by the known set; everything else is treated as a bare flag.
+	const FLAGS_WITH_VALUE = new Set(['--configPath']);
+	const args: string[] = [];
+	for (let i = 0; i < tokens.length; i += 1) {
+		const token = tokens[i];
+		if (!token.startsWith('-') || KNOWN_COMMANDS.has(token)) {
+			args.push(token);
+			continue;
+		}
+
+		if (FLAGS_WITH_VALUE.has(token)) {
+			i += 1;
+		}
+	}
+
 	if (args.length === 0) {
 		return false;
 	}
 
 	const [command, subcommand] = args;
-
-	// A leading flag (e.g. `--configPath`) is a server option, not a CLI
-	// command: let the server start and parse it.
-	if (command.startsWith('-') && !KNOWN_COMMANDS.has(command)) {
-		return false;
-	}
 
 	if (command === 'plugins') {
 		if (subcommand === 'hash') {
