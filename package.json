@@ -86,5 +86,12 @@
 		"sanitize-html": "^2.17.2",
 		"ssh2": "^1.17.0",
 		"xss-clean": "^0.1.4"
+	},
+	"allowScripts": {
+		"esbuild": false,
+		"ssh2": false,
+		"cpu-features": false,
+		"unrs-resolver": false,
+		"fsevents": false
 	}
 }
