@@ -2,5 +2,5 @@
 	"name": "check_lan_route_metrics",
 	"version": "1.0.0",
 	"entry": "check_lan_route_metrics.ts",
-	"hash": "8c018932b3cb0d35b3f684583169bb5e52c67111c271cb1fce6df78252774139"
+	"hash": "8846937352916fe78f4813ec1e5dc857e8922a2f77fde46ab59a56a937dfe1d0"
 }

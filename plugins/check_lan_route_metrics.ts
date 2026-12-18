@@ -320,7 +320,13 @@ export const parseExpect = (spec: string): Map<string, number> | null => {
 const readRouteTable = (file: string): string => {
 	let fd: number | undefined;
 	try {
-		fd = fs.openSync(file, 'r');
+		// O_NONBLOCK is not optional here. open() on a FIFO with no writer
+		// blocks until one appears, and it blocks the whole event loop, not just
+		// this check - so a routeFile pointing at a fifo would take nest down
+		// rather than report UNKNOWN. With O_NONBLOCK the open returns at once
+		// and the isFile() test below is what rejects it. Regular files and
+		// procfs are unaffected by the flag.
+		fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
 		const stat = fs.fstatSync(fd);
 		// procfs reports size 0 for a file that has content, so a zero size is
 		// not evidence of an empty file; only a declared size above the cap is

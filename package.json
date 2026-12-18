@@ -1,6 +1,6 @@
 {
 	"name": "nest",
-	"version": "0.1.5.11",
+	"version": "0.1.5.12",
 	"description": "Nagios Rest Server",
 	"main": "dist/server.js",
 	"module": "ESNext",

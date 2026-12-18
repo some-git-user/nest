@@ -501,7 +501,9 @@ describe('check_lan_route_metrics', () => {
 			const result = await run({ipPath: '  ', routeFile: '  '});
 			expect(result.code).toBe(0);
 			expect(fsMock.statSync).toHaveBeenCalledWith('/usr/bin/ip');
-			expect(openSyncMock).toHaveBeenCalledWith('/proc/net/route', 'r');
+			// The flags are asserted separately; here the point is only that the
+			// fallback landed on the default path.
+			expect(openSyncMock.mock.calls[0][0]).toBe('/proc/net/route');
 		});
 
 		test('the route table descriptor is closed once it has been read', async () => {
@@ -810,6 +812,25 @@ describe('check_lan_route_metrics', () => {
 			expect(result.message).toBe(
 				'UNKNOWN: could not read /proc/net/route - EIO',
 			);
+		});
+
+		test('opens routeFile with O_NONBLOCK so a FIFO cannot stall the loop', async () => {
+			setHealthy();
+			await run();
+			// open() on a FIFO with no writer blocks until a writer appears, and
+			// it blocks the entire event loop rather than just this check. The
+			// isFile() rejection happens after the open, so without O_NONBLOCK a
+			// routeFile pointing at a fifo would take nest down instead of
+			// reporting UNKNOWN.
+			const flags = openSyncMock.mock.calls[0][1] as number;
+			expect(flags & fs.constants.O_NONBLOCK).toBe(fs.constants.O_NONBLOCK);
+			// Read access mode, asserted by excluding the write modes rather than
+			// by comparing against O_RDONLY. O_RDONLY is 0, so `flags & O_RDONLY
+			// === O_RDONLY` holds for every value and proves nothing; and Node's
+			// fs.constants has no O_ACCMODE to mask with. Excluding O_WRONLY and
+			// O_RDWR catches an open that would take write access, which the
+			// vacuous form would pass.
+			expect(flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR)).toBe(0);
 		});
 
 		test('UNKNOWN when routeFile is not a regular file', async () => {
