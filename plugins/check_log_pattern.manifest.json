@@ -1,0 +1,6 @@
+{
+	"name": "check_log_pattern",
+	"version": "1.0.0",
+	"entry": "check_log_pattern.ts",
+	"hash": "fc97c4912dfb88465bc95ff60dce1f2392324a088721ba9a090e2b029e2b05c9"
+}

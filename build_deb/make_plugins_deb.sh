@@ -31,6 +31,7 @@ done
 # Config files to package
 CONFIG_FILES=(
     local-presets.conf.example
+    logcheck.conf.example
 )
 
 # Validate sources

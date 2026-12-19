@@ -1,0 +1,124 @@
+# Log pattern profiles for the check-log-pattern plugin.
+# Location: plugins/configs/logcheck.conf
+#
+# SETUP:
+# 1. Copy this file to plugins/configs/logcheck.conf
+# 2. Adjust the profiles for the logs this host actually has
+# 3. chown root:root plugins/configs/logcheck.conf && chmod 640 plugins/configs/logcheck.conf
+# 4. Restart nest (plugins and their config are read once at startup)
+# 5. Verify: NEST_HOST=<ip> NEST_API_KEY=<key> ./check_nest.sh check-log-pattern profile=<name>
+#
+# SECURITY:
+# The file names which log files nest reads as root, so it is validated the same
+# way nest validates its own config: regular file, at most 100 KiB, owned by the
+# uid nest runs as, and not group- or other-writable. Anything else is reported
+# as UNKNOWN and nothing is read. Log paths are only ever taken from here, never
+# from a request parameter, so a caller cannot point the check at /etc/shadow.
+#
+# FORMAT:
+#   [profile-name]        starts a profile; the name is what profile= selects
+#   label = text          human name used in the check output
+#   file = /abs/path      may be repeated; '*' in the file name is expanded
+#   mode = regex|contains how a rule without an explicit prefix is read
+#   ignoreCase = true     default true
+#   ignore = <pattern>    a matching line is dropped, may be repeated
+#   crit = <pattern>      critical-tier rule, may be repeated
+#   warn = <pattern>      warning-tier rule, may be repeated
+#   critMin = 1           matches needed to raise CRITICAL (0 disables the tier)
+#   warnMin = 1           matches needed to raise WARNING (0 disables the tier)
+#   tailBytes = 262144    trailing bytes of each file to scan
+#   wholeFile = false     scan from the start instead of the tail
+#   maxBytes = 8388608    ceiling per file; a request may lower it, never raise it
+#   maxFiles = 10         most files the profile may expand to; same rule
+#   showLines = 3         findings listed in the message
+#
+# A rule may carry a regex: or contains: prefix to override mode for that one
+# rule. Repeating crit/warn/ignore is preferred over a comma-separated list,
+# because a regex containing a comma then needs no escaping.
+#
+# Lines starting with # are comments. Empty lines are ignored.
+
+# ---------------------------------------------------------------------------
+# docker_batch_update.sh on the docker host.
+#
+# The script writes /var/log/docker_update-<stack>.log per compose stack and
+# rotates at 10 MB. Two things about these logs decide the rules:
+#
+#   * The real failures are anchored at the start of the line. The script emits
+#     "ERROR: pull failed", "ERROR: build failed", "ERROR: down failed",
+#     "ERROR: up failed" and "ERROR: prune failed" itself, and buildkit prefixes
+#     its own failures with "ERROR:". Those are the signals.
+#
+#   * The logs also carry tens of thousands of harmless lines containing the
+#     word "error". A nginx build in these logs alone puts the compiler
+#     invocation "-Werror -g -I../nginx-rtmp-module ..." on thousands of lines,
+#     and fail2ban dumps its filter list. A rule of just "error" would therefore
+#     be permanently CRITICAL, which is why the rules below are anchored and why
+#     the ignore tier is listed first.
+[docker-update]
+label = Docker stack updates
+file = /var/log/docker_update-*.log
+mode = regex
+ignoreCase = false
+# Build output that merely mentions an error: compiler flags, include paths,
+# log-file paths, and filter file names.
+ignore = ^\s*(#[0-9]*\s+)?(gcc|g\+\+|cc|c\+\+)\s
+ignore = -Werror
+ignore = error\.log
+ignore = error\.conf
+ignore = ^\[[1-5]/5\]
+ignore = ^=== Docker Update
+ignore = ^=> .* update succeeded
+# The script's own step failures, plus buildkit and runtime failures.
+crit = ^ERROR: pull failed
+crit = ^ERROR: build failed
+crit = ^ERROR: down failed
+crit = ^ERROR: up failed
+crit = ^ERROR: prune failed
+crit = ^ERROR: cannot cd to
+crit = regex:^failed to solve
+crit = regex:^ERROR: failed to do request
+crit = regex:nvml error: driver not loaded
+crit = regex:runc create failed
+crit = regex:port is already allocated
+# Nothing is informational by default here; add warn rules for a stack whose
+# transient failures should not page.
+warn = regex:^WARN: builder prune failed
+critMin = 1
+warnMin = 1
+# 256 KiB of tail covers several full update runs of the noisiest stack while
+# keeping the read cheap. Raise it, or set wholeFile, to look further back.
+tailBytes = 262144
+showLines = 5
+
+# ---------------------------------------------------------------------------
+# The shared build-cache prune log. A prune failure is explicitly non-fatal in
+# the script, so it warns rather than pages.
+[docker-update-prune]
+label = Docker build cache prune
+file = /var/log/docker_update-prune.log
+mode = contains
+ignoreCase = false
+warn = WARN: builder prune failed
+critMin = 0
+warnMin = 1
+tailBytes = 65536
+
+# ---------------------------------------------------------------------------
+# Generic template: copy, rename, and point at one log.
+#
+# A log with no timestamps of its own is fine - the check reports what it finds
+# in the scanned window, and the sticky in-memory findings tell you whether a
+# given line is a first sighting or something already reported.
+#[my-service]
+#label = My service log
+#file = /var/log/my-service/app.log
+#mode = contains
+#ignoreCase = true
+#ignore = healthcheck
+#crit = FATAL
+#crit = Out of memory
+#warn = ERROR
+#warn = retrying
+#critMin = 1
+#warnMin = 5

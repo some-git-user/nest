@@ -48,5 +48,17 @@ if [ ! -f "$PLUGINS_DIR/configs/local-presets.conf" ]; then
     fi
 fi
 
+# If logcheck.conf doesn't exist, create it from example. check-log-pattern
+# refuses to read a config that is group- or other-writable or not owned by the
+# nest uid, so 640 root:root is what makes the copied file usable at all.
+if [ ! -f "$PLUGINS_DIR/configs/logcheck.conf" ]; then
+    if [ -f "$PLUGINS_DIR/configs/logcheck.conf.example" ]; then
+        cp "$PLUGINS_DIR/configs/logcheck.conf.example" "$PLUGINS_DIR/configs/logcheck.conf"
+        chmod 640 "$PLUGINS_DIR/configs/logcheck.conf"
+        echo "Created logcheck.conf from example."
+        echo "Edit the profiles for this host, then restart nest."
+    fi
+fi
+
 echo "Plugins installed to $PLUGINS_DIR"
 echo "Config files installed to $PLUGINS_DIR/configs"
