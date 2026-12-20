@@ -6,8 +6,11 @@
 	"module": "ESNext",
 	"scripts": {
 		"build": "rm -rf dist && npx tsc",
-		"build:release": "npm run build && node esbuild-bundle.mjs && node --build-sea sea-config.json && cd standalone && rm -rf nest && mv sea-prep.blob nest && rm -rf server-bundled.js",
-		"build:deb": "./nvm-wrapper.sh rm -rf dist standalone/nest && ./nvm-wrapper.sh npm run build:release && cd build_deb && ./make_deb.sh && ./make_plugins_deb.sh",
+		"build:bundle": "npm run build && node esbuild-bundle.mjs",
+		"build:sea": "./nvm-wrapper.sh node scripts/build-sea.mjs",
+		"build:release": "npm run build:bundle && npm run build:sea && rm -f standalone/server-bundled.js",
+		"build:deb": "ARCH=amd64 npm run build:deb:arch && ARCH=arm64 npm run build:deb:arch && cd build_deb && ./make_plugins_deb.sh",
+		"build:deb:arch": "./nvm-wrapper.sh bash -c 'test -n \"$ARCH\" || { echo \"build:deb:arch requires ARCH (amd64|arm64)\" >&2; exit 1; }; rm -rf dist standalone/nest standalone/nest-arm64 && npm run build:bundle && npm run build:sea -- --arch=\"$ARCH\" && cd build_deb && PKG_ARCH=\"$ARCH\" ./make_deb.sh && rm -f ../standalone/server-bundled.js'",
 		"start": "node dist/server.js",
 		"dev": "NODE_ENV=development nodemon --exec tsx src/server-preload.ts --inspect",
 		"dev:root": "sudo env PATH=\"$(sudo bash -c 'echo $PATH'):$PATH\" npm run dev",

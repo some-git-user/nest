@@ -16,11 +16,14 @@ DESC=$(jq -r .description $PACKAGE_JSON)
 # uploads that exact path) and gains the arch for any other target, so building
 # arm64 cannot silently overwrite the amd64 artifact.
 BUILD_DIR="${BUILD_DIR:-./nest-deb-${PKG_ARCH}}"
-BIN_SOURCE="${BIN_SOURCE:-../standalone/nest}"
+# The host-arch binary keeps the historical un-suffixed name; cross-built ones
+# are named per arch (see the default output derivation in scripts/build-sea.mjs).
 if [ "$PKG_ARCH" = "amd64" ]; then
   BUILD_DEB="${BUILD_DEB:-nest-deb.deb}"
+  BIN_SOURCE="${BIN_SOURCE:-../standalone/nest}"
 else
   BUILD_DEB="${BUILD_DEB:-nest-deb-${PKG_ARCH}.deb}"
+  BIN_SOURCE="${BIN_SOURCE:-../standalone/nest-${PKG_ARCH}}"
 fi
 
 if [ ! -f "$BIN_SOURCE" ]; then
@@ -74,7 +77,7 @@ chmod 600 "$BUILD_DIR/etc/nest/nest.conf"
 # binary dies with "libatomic.so.1: cannot open shared object file".
 # The version floors are the symbol requirements of the embedded Node
 # (readelf -V usr/bin/nest: GLIBC_2.28, GLIBCXX_3.4.21). Without them dpkg
-# would happily install onto an older release and the service would die at
+# would install onto an older release and the service would fail at
 # start with "version `GLIBC_2.28' not found".
 cat > "$BUILD_DIR/DEBIAN/control" <<EOF
 Package: $PKG_NAME

@@ -38,8 +38,18 @@ const DEB_ARCH_BY_NODE_ARCH = {
 	armv7l: 'armhf',
 };
 
+// Accept both Node and dpkg architecture names so a single ARCH= value can
+// drive the whole pipeline (this script uses Node names, make_deb.sh uses dpkg).
+const NODE_ARCH_ALIASES = {
+	x64: 'x64',
+	amd64: 'x64',
+	arm64: 'arm64',
+	armv7l: 'armv7l',
+	armhf: 'armv7l',
+};
+
 function parseArgs(argv) {
-	const args = {arch: process.arch, out: join(rootDir, 'standalone', 'nest')};
+	const flags = {arch: undefined, out: undefined};
 	for (const arg of argv) {
 		// Split on the first "=" only: paths may contain "=" themselves.
 		const eq = arg.indexOf('=');
@@ -50,23 +60,40 @@ function parseArgs(argv) {
 				console.error(`${key} requires a value.`);
 				process.exit(1);
 			}
-			if (key === '--arch') args.arch = value;
+			if (key === '--arch') flags.arch = value;
 			// Resolve now: node resolves a relative `output` against its own cwd
 			// (rootDir), but this script's mkdirSync/rmSync use process.cwd().
 			// Keeping `out` absolute makes both agree.
-			else args.out = resolve(rootDir, value);
+			else flags.out = resolve(rootDir, value);
 		} else {
 			console.error(`Unknown argument: ${arg}`);
 			process.exit(1);
 		}
 	}
-	if (!DEB_ARCH_BY_NODE_ARCH[args.arch]) {
+
+	const arch = flags.arch
+		? NODE_ARCH_ALIASES[flags.arch]
+		: (NODE_ARCH_ALIASES[process.arch] ?? process.arch);
+	if (!arch || !DEB_ARCH_BY_NODE_ARCH[arch]) {
+		// Report the requested arch, or the host arch when none was requested.
 		console.error(
-			`Unsupported target arch "${args.arch}". Known: ${Object.keys(DEB_ARCH_BY_NODE_ARCH).join(', ')}`,
+			`Unsupported target arch "${flags.arch ?? process.arch}". Known: ${Object.keys(NODE_ARCH_ALIASES).join(', ')}`,
 		);
 		process.exit(1);
 	}
-	return args;
+
+	// Default output mirrors make_deb.sh's BIN_SOURCE convention: the host-arch
+	// binary is standalone/nest, cross-built ones are standalone/nest-<debArch>.
+	const out =
+		flags.out ??
+		join(
+			rootDir,
+			'standalone',
+			DEB_ARCH_BY_NODE_ARCH[arch] === 'amd64'
+				? 'nest'
+				: `nest-${DEB_ARCH_BY_NODE_ARCH[arch]}`,
+		);
+	return {arch, out};
 }
 
 function nodeVersion() {
@@ -161,7 +188,7 @@ function fetchTargetNode(version, arch, cacheDir) {
 		process.exit(1);
 	}
 	// Copy to a temp name and rename: an interrupted ~110 MB copy would
-	// otherwise leave a truncated binary that existsSync() happily accepts.
+	// otherwise leave a truncated binary that a later run would accept.
 	const tmpPath = `${binaryPath}.tmp`;
 	copyFileSync(extracted, tmpPath);
 	chmodSync(tmpPath, 0o755);

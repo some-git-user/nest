@@ -20,10 +20,28 @@ Default: `https://localhost:5000`
 ## Build
 
 ```bash
-npm run build        # Compile TypeScript
-npm run build:release  # Standalone executable (standalone/)
-npm run build:deb    # Debian packages (build_deb/)
+npm run build          # Compile TypeScript
+npm run build:release  # Standalone executable for the current host architecture (standalone/nest)
+npm run build:deb      # Debian packages for both amd64 and arm64 (build_deb/)
 ```
+
+`build:deb` cross-compiles both architectures on one host. It runs the
+architecture-specific steps (`build:bundle` → `build:sea` → `make_deb.sh`) once
+per architecture via `build:deb:arch`, then packages the architecture-independent
+plugins once:
+
+```bash
+ARCH=arm64 npm run build:deb:arch   # Build a single architecture
+```
+
+Cross-building works because `node --build-sea` accepts an `executable` path in
+its config, so the blob is injected into a downloaded Node binary of the target
+architecture instead of the running one. That target binary is cached under
+`.cache/node-binaries/` and checksum-verified against Node's `SHASUMS256.txt`.
+
+Only `amd64` and `arm64` are buildable with the pinned Node version: upstream
+dropped `linux-armv7l` after v23, so `ARCH=armhf` fails with an explanation
+rather than producing a broken package.
 
 ## Configuration
 

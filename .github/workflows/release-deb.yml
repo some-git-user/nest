@@ -104,6 +104,7 @@ jobs:
         run: |
           set -euo pipefail
           test -s ./build_deb/nest-deb.deb
+          test -s ./build_deb/nest-deb-arm64.deb
           test -s ./build_deb/nest-plugins-deb.deb
           test -s ./scripts/check_nest.sh
 
@@ -118,6 +119,7 @@ jobs:
           previous_tag: ${{ steps.changelog.outputs.previous_tag }}
           files: |
             ./build_deb/nest-deb.deb
+            ./build_deb/nest-deb-arm64.deb
             ./build_deb/nest-plugins-deb.deb
             ./scripts/check_nest.sh
           fail_on_unmatched_files: true
