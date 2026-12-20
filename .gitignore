@@ -9,6 +9,9 @@ dist
 standalone
 build_deb/**/*.deb
 
+# cached target-architecture Node binaries used for cross-built SEAs
+.cache
+
 # nagios plugins (transpiled files)
 plugins/**/*.js
 

@@ -106,8 +106,9 @@ Maintainer: $MAINTAINER
 Description: $DESC
 EOF
 
-# Build package
-dpkg-deb --build --root-owner-group "$BUILD_DIR"
+# Build package. Pass the output path explicitly: without it dpkg-deb always
+# writes "${BUILD_DIR}.deb", ignoring a custom $BUILD_DEB.
+dpkg-deb --build --root-owner-group "$BUILD_DIR" "$BUILD_DEB"
 
 echo "Package built: $(pwd)/$BUILD_DEB"
 
