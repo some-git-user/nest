@@ -12,7 +12,11 @@
  * snapshots can only be loaded on the platform that compiled them, otherwise the
  * result crashes at startup.
  *
- * Usage: node scripts/build-sea.mjs [--arch=x64|arm64|armv7l] [--out=standalone/nest]
+ * Usage: node scripts/build-sea.mjs [--arch=<arch>] [--out=<path>]
+ *
+ * <arch> accepts Node names (x64, arm64, armv7l) or dpkg names (amd64, arm64,
+ * armhf); it defaults to the host architecture. --out defaults to
+ * standalone/nest for amd64 and standalone/nest-<debArch> otherwise.
  */
 import {execFileSync} from 'child_process';
 import {
@@ -143,9 +147,9 @@ function fetchTargetNode(version, arch, cacheDir) {
 		process.exit(1);
 	}
 
-	// Verify against the signed-by-TLS SHASUMS256.txt from the same host. This
-	// binary becomes the base of a shipped .deb, so a truncated or tampered
-	// download must never reach postject/--build-sea.
+	// Verify against the SHASUMS256.txt published by the same host. This binary
+	// becomes the base of a shipped .deb, so a truncated or tampered download
+	// must never reach --build-sea.
 	const sumsPath = join(cacheDir, 'SHASUMS256.txt');
 	try {
 		run('curl', [
@@ -204,7 +208,7 @@ function main() {
 	const isCrossBuild = arch !== process.arch;
 
 	// A blob is only accepted by the identical Node version that produced it,
-	// so the generating runtime must match the target binary we download.
+	// so the generating runtime must match the downloaded target binary.
 	if (`v${version}` !== process.version) {
 		console.error(
 			`This script must run on Node ${version} (see .nvmrc), but is running on ${process.version}.\n` +
@@ -260,7 +264,7 @@ function main() {
 		run(process.execPath, ['--build-sea', configPath]);
 		renameSync(tmpOut, out);
 	} catch (error) {
-		// Keep the previous artifact intact; drop only our partial output.
+		// Keep the previous artifact intact; remove only the partial output.
 		rmSync(tmpOut, {force: true});
 		throw error;
 	} finally {

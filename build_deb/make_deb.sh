@@ -73,12 +73,12 @@ chmod 644 "$BUILD_DIR/lib/systemd/system/nest.service"
 chmod 600 "$BUILD_DIR/etc/nest/nest.conf"
 
 # The SEA embeds Node, so it still links against the system C/C++ runtime.
-# libatomic is easy to miss: minimal images do not always ship it, and the
-# binary dies with "libatomic.so.1: cannot open shared object file".
+# libatomic is frequently absent from minimal images, where the binary fails
+# with "libatomic.so.1: cannot open shared object file".
 # The version floors are the symbol requirements of the embedded Node
 # (readelf -V usr/bin/nest: GLIBC_2.28, GLIBCXX_3.4.21). Without them dpkg
 # would install onto an older release and the service would fail at
-# start with "version `GLIBC_2.28' not found".
+# startup with "version `GLIBC_2.28' not found".
 cat > "$BUILD_DIR/DEBIAN/control" <<EOF
 Package: $PKG_NAME
 Version: $PKG_VERSION
