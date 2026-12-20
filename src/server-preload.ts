@@ -1,5 +1,6 @@
 // Preload entry point: sets up ssh2 interception before server loads
 import {getErrorMessage} from './lib/error-message';
+import {isInsecureFileError} from './lib/file-security';
 import {setupSsh2Interception} from './preload/ssh2-preload.js';
 
 setupSsh2Interception();
@@ -23,9 +24,15 @@ try {
 	cliHandled = dispatch.runCli(process.argv);
 } catch (err) {
 	console.error(`nest: ${getErrorMessage(err)}`);
-	console.error(
-		'nest: the packaged config and plugins are root-owned; run this command with sudo.',
-	);
+	// Only an ownership or mode rejection is a "you are not root" problem. A
+	// rejected config path or an unreadable user-owned file fails the same way
+	// for root, so appending sudo advice to every failure here would send the
+	// operator off to fix something that was never the cause.
+	if (isInsecureFileError(err)) {
+		console.error(
+			'nest: the packaged config and plugins are root-owned; run this command with sudo.',
+		);
+	}
 	process.exitCode = 1;
 	process.exit(1);
 }

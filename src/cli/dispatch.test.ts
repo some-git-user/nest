@@ -52,8 +52,8 @@ describe('cli runCli', () => {
 		expect(runCli(['/usr/bin/nest'], log)).toBe(false);
 	});
 
-	// The packaged SEA binary reports argv[1] as the executable itself, so the
-	// real argv is [execPath, execPath, ...args]. Modelling argv as
+	// The packaged binary reports argv[1] as the program name the caller used, so
+	// the real argv is [execPath, invokedAs, ...args]. Modelling argv as
 	// [execPath, ...args] let the CLI ship broken: every command resolved to
 	// "Unknown command: /usr/bin/nest". These tests pin the real shape.
 	test('runs plugins hash with the real SEA argv shape', () => {
@@ -66,7 +66,7 @@ describe('cli runCli', () => {
 		const handled = runCli(
 			['/usr/bin/nest', '/usr/bin/nest', 'plugins', 'hash'],
 			log,
-			'/usr/bin/nest',
+			true,
 		);
 
 		expect(handled).toBe(true);
@@ -75,17 +75,36 @@ describe('cli runCli', () => {
 	});
 
 	test('runs help with the real SEA argv shape', () => {
-		expect(
-			runCli(['/usr/bin/nest', '/usr/bin/nest', 'help'], log, '/usr/bin/nest'),
-		).toBe(true);
+		expect(runCli(['/usr/bin/nest', '/usr/bin/nest', 'help'], log, true)).toBe(
+			true,
+		);
 		expect(lines.join('\n')).toContain('Usage:');
 	});
 
 	test('starts the server for a bare SEA start with a duplicated exec path', () => {
-		expect(
-			runCli(['/usr/bin/nest', '/usr/bin/nest'], log, '/usr/bin/nest'),
-		).toBe(false);
+		expect(runCli(['/usr/bin/nest', '/usr/bin/nest'], log, true)).toBe(false);
 		expect(lines).toEqual([]);
+	});
+
+	// argv[1] is the program name as the caller spelled it, not the resolved
+	// executable: `./nest`, a symlink or a PATH lookup all differ from
+	// process.execPath. Matching it against a known path made every such launch
+	// report "Unknown command: <that spelling>".
+	test('runs a command when the binary was invoked by a relative path', () => {
+		expect(runCli(['./nest', './nest', 'help'], log, true)).toBe(true);
+		expect(lines.join('\n')).toContain('Usage:');
+	});
+
+	test('runs a command when the binary was invoked through a symlink', () => {
+		expect(runCli(['/opt/bin/nest', '/opt/bin/nest', 'help'], log, true)).toBe(
+			true,
+		);
+		expect(lines.join('\n')).toContain('Usage:');
+	});
+
+	test('runs a command when argv[0] is a bare PATH name', () => {
+		expect(runCli(['nest', 'nest', 'help'], log, true)).toBe(true);
+		expect(lines.join('\n')).toContain('Usage:');
 	});
 
 	test('runs a command after the --configPath server flag', () => {
@@ -97,14 +116,15 @@ describe('cli runCli', () => {
 
 		const handled = runCli(
 			[
-				'/usr/bin/nest',
+				'/usr/bin/node',
+				'dist/server-preload.js',
 				'--configPath',
 				'/etc/nest/nest.conf',
 				'plugins',
 				'hash',
 			],
 			log,
-			'/usr/bin/nest',
+			false,
 		);
 
 		expect(handled).toBe(true);
@@ -128,7 +148,7 @@ describe('cli runCli', () => {
 				'hash',
 			],
 			log,
-			'/usr/bin/nest',
+			true,
 		);
 
 		expect(handled).toBe(true);
@@ -145,7 +165,7 @@ describe('cli runCli', () => {
 					'/etc/nest/nest.conf',
 				],
 				log,
-				'/usr/bin/nest',
+				true,
 			),
 		).toBe(false);
 		expect(lines).toEqual([]);
@@ -263,11 +283,7 @@ describe('cli runCli', () => {
 	// rejecting an unknown flag safe there, and what it must not do from source.
 	test('rejects an unknown flag in the packaged binary instead of booting', () => {
 		expect(
-			runCli(
-				['/usr/bin/nest', '/usr/bin/nest', '--version'],
-				log,
-				'/usr/bin/nest',
-			),
+			runCli(['/usr/bin/nest', '/usr/bin/nest', '--version'], log, true),
 		).toBe(true);
 		expect(lines.join('\n')).toContain('Unknown option: --version');
 		expect(lines.join('\n')).toContain('Usage:');
@@ -279,7 +295,7 @@ describe('cli runCli', () => {
 			runCli(
 				['/usr/bin/nest', '/usr/bin/nest', '--frobnicate', 'plugins', 'hash'],
 				log,
-				'/usr/bin/nest',
+				true,
 			),
 		).toBe(true);
 		expect(lines.join('\n')).toContain('Unknown option: --frobnicate');
@@ -290,7 +306,7 @@ describe('cli runCli', () => {
 		runCli(
 			['/usr/bin/nest', '/usr/bin/nest', '--foo', '--bar', 'help'],
 			log,
-			'/usr/bin/nest',
+			true,
 		);
 		expect(lines.join('\n')).toContain('Unknown option: --foo, --bar');
 	});
@@ -307,7 +323,7 @@ describe('cli runCli', () => {
 					'/etc/nest/nest.conf',
 				],
 				log,
-				'/usr/bin/nest',
+				true,
 			),
 		).toBe(false);
 		expect(lines).toEqual([]);
@@ -326,7 +342,17 @@ describe('cli runCli', () => {
 					'--max-old-space-size=512',
 				],
 				log,
+				false,
 			),
+		).toBe(false);
+		expect(lines).toEqual([]);
+	});
+
+	// The default must be the runtime probe, not a guess from argv: under jest
+	// there is no binary, so an omitted argument behaves like a source launch.
+	test('defaults to source mode outside a binary', () => {
+		expect(
+			runCli(['/usr/bin/node', 'dist/server-preload.js', '--inspect'], log),
 		).toBe(false);
 		expect(lines).toEqual([]);
 	});

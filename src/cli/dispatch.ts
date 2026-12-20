@@ -1,6 +1,7 @@
 import path from 'path';
 import {CONFIG_FILE_PATH, env} from '../config/env';
 import {getErrorMessage} from '../lib/error-message';
+import {isSeaRuntime} from '../lib/sea-runtime';
 import {runPluginsHash} from './plugins-hash';
 
 /**
@@ -34,37 +35,24 @@ const KNOWN_COMMANDS = new Set(['plugins', 'help', '--help', '-h']);
 // `help`, `--help`, `-h`) never match, so stripping these is unambiguous.
 const SCRIPT_PATH = /\.[cm]?[jt]sx?$/;
 
-// argv[1] is not a user argument when it is the interpreter/executable or the
-// script it was told to run. The packaged SEA binary reports argv[1] as the exec
-// path rather than a script, so matching the exec path is required, not optional.
-// Without it `nest plugins hash` reads `/usr/bin/nest` as the command and reports
-// "Unknown command", which is how the packaged CLI shipped broken.
-const isLauncherArg = (arg: string, execPath: string): boolean =>
-	arg === execPath || SCRIPT_PATH.test(arg);
-
-/**
- * True when running as the packaged single-file binary rather than from source.
- *
- * The SEA binary reports argv[1] as the executable itself; a source checkout is
- * launched as `node <script>` or `tsx <script>`, so argv[1] is a script path.
- * That distinction is what makes strict flag validation safe: only the binary is
- * guaranteed to receive nothing but nest's own arguments.
- */
-const isPackagedInvocation = (argv: string[], execPath: string): boolean =>
-	argv.length > 1 && argv[1] === execPath;
+// argv[1] is not a user argument when it is the interpreter or a script passed
+// to it. Outside the packaged binary a launch is always `node <script>` or
+// `tsx <script>`, so the script extension identifies it.
+const isLauncherArg = (arg: string): boolean => SCRIPT_PATH.test(arg);
 
 /**
  * Drop the leading executable and script from `process.argv`.
  *
- * Development launches as `argv = [node, script, ...args]`, so argv[1] is a
- * script path. The packaged SEA binary reports argv[1] as the executable itself,
- * which is why matching `execPath` is required in addition to the script
- * extension. Only argv[1] is removed: argv[0] is dropped by the caller, and a
- * second script-looking element would be a real argument.
+ * In the packaged binary argv[1] is the executable *as the caller named it*,
+ * which need not resemble anything known at runtime: `./nest`, a symlink, a bare
+ * PATH name or an `exec -a` override all differ from `process.execPath`, which
+ * is resolved. So inside a binary argv[1] is dropped unconditionally rather than
+ * matched, which is what makes the CLI work when the binary is not invoked by
+ * its exact realpath.
  */
-const commandTokens = (argv: string[], execPath: string): string[] => {
+const commandTokens = (argv: string[], packaged: boolean): string[] => {
 	const tokens = argv.slice(1);
-	if (tokens.length > 0 && isLauncherArg(tokens[0], execPath)) {
+	if (tokens.length > 0 && (packaged || isLauncherArg(tokens[0]))) {
 		return tokens.slice(1);
 	}
 
@@ -74,9 +62,9 @@ const commandTokens = (argv: string[], execPath: string): string[] => {
 export const runCli = (
 	argv: string[],
 	log: (line: string) => void = (line) => console.log(line),
-	execPath: string = process.execPath,
+	packaged: boolean = isSeaRuntime(),
 ): boolean => {
-	const tokens = commandTokens(argv, execPath);
+	const tokens = commandTokens(argv, packaged);
 
 	// Server flags such as `--configPath /etc/nest/nest.conf` are consumed by the
 	// config loader, not by the CLI. Skip them so `nest --configPath X plugins
@@ -88,12 +76,9 @@ export const runCli = (
 	// checkout reaches this module through node or tsx, and a V8 or inspector
 	// flag written after the script path survives into argv (`npm run dev`
 	// passes `--inspect` exactly that way), so there an unrecognised dash cannot
-	// be assumed to be a nest option at all. The SEA binary reports argv[1] as
-	// the executable and receives nothing but nest's own arguments, so there an
-	// unrecognised flag is a typo, and booting a server instead of saying so is
-	// the failure this guards against.
-	const packaged = isPackagedInvocation(argv, execPath);
-
+	// be assumed to be a nest option at all. Inside a binary nothing can be a
+	// node option, so an unrecognised flag is a typo, and booting a server
+	// instead of saying so is the failure this guards against.
 	const unknownFlags: string[] = [];
 	const args: string[] = [];
 	for (let i = 0; i < tokens.length; i += 1) {

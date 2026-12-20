@@ -1,7 +1,10 @@
 import {bool, cleanEnv, host, num, port, str} from 'envalid';
 import * as fs from 'fs';
 import * as path from 'path';
-import {validateUnixFileSecurity} from '../lib/file-security';
+import {
+	InsecureFileError,
+	validateUnixFileSecurity,
+} from '../lib/file-security';
 
 process.env.NODE_ENV = process.env.NODE_ENV ?? 'production';
 
@@ -125,14 +128,16 @@ function validateConfigFileSecurity(filepath: string) {
 	const validation = validateUnixFileSecurity(fileStat, currentUid);
 
 	if (!validation.ok && validation.reason === 'owner-mismatch') {
-		throw new Error(
+		throw new InsecureFileError(
 			`Insecure config file ownership for ${filepath}: owner uid ${validation.actualUid} does not match process uid ${validation.expectedUid}`,
+			validation.reason,
 		);
 	}
 
 	if (!validation.ok && validation.reason === 'group-or-other-writable') {
-		throw new Error(
+		throw new InsecureFileError(
 			`Insecure config file permissions for ${filepath}: file must not be writable by group or others`,
+			validation.reason,
 		);
 	}
 }

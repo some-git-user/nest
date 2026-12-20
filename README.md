@@ -68,9 +68,21 @@ Config loading order: `--configPath` > `NEST_CONFIG_FILE` > `/etc/nest/nest.conf
 `nest --configPath /etc/nest/nest.conf plugins hash` runs the command against
 that config.
 
-In a packaged install the config and plugins are root-owned, so run
-`nest plugins hash` with `sudo`. Running it as an ordinary user reports the
-ownership mismatch and exits; it does not print a stack trace.
+In a packaged install the config file is root-owned and is validated before any
+command runs, so **every** command needs `sudo`, `nest help` included. Run as an
+ordinary user it reports the ownership mismatch and exits 1 rather than printing
+a stack trace:
+
+```console
+$ nest help
+nest: Insecure config file ownership for /etc/nest/nest.conf: owner uid 0 does not match process uid 1000
+nest: the packaged config and plugins are root-owned; run this command with sudo.
+```
+
+That sudo advice is printed only for an ownership or permission rejection. A
+different startup failure, such as a config path outside the allowed
+directories, reports its own reason without suggesting sudo, because running it
+as root would not help.
 
 The packaged binary accepts no options beyond those above. An unrecognised one
 is an error rather than a server start, because a mistyped flag that silently

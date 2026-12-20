@@ -48,8 +48,17 @@ describe('server-preload', () => {
 		// instead of the reason and the sudo remedy.
 		test('reports a config load failure readably and exits 1', () => {
 			const consoleErrors: string[] = [];
-			const mockError = new Error(
+			// Built from the real class so the sudo advice is exercised through the
+			// same shape config/env throws.
+			const {InsecureFileError} = require('./lib/file-security') as {
+				InsecureFileError: new (
+					message: string,
+					reason: 'owner-mismatch' | 'group-or-other-writable',
+				) => Error;
+			};
+			const mockError = new InsecureFileError(
 				'Insecure config file ownership for /etc/nest/nest.conf: owner uid 0 does not match process uid 1000',
+				'owner-mismatch',
 			);
 			const exitError = new Error('process.exit');
 			const mockExit = jest.spyOn(process, 'exit').mockImplementation((() => {
@@ -87,6 +96,53 @@ describe('server-preload', () => {
 			expect(text).toContain('run this command with sudo');
 			expect(process.exitCode).toBe(1);
 			expect(mockExit).toHaveBeenCalledWith(1);
+
+			errorSpy.mockRestore();
+			mockExit.mockRestore();
+			process.exitCode = undefined;
+		});
+
+		// A rejected config path fails identically for root, so sudo advice would
+		// point the operator at something that was never the cause.
+		test('does not suggest sudo for a failure sudo cannot fix', () => {
+			const consoleErrors: string[] = [];
+			const exitError = new Error('process.exit');
+			const mockExit = jest.spyOn(process, 'exit').mockImplementation((() => {
+				throw exitError;
+			}) as never);
+			const errorSpy = jest
+				.spyOn(console, 'error')
+				.mockImplementation((line: string) => {
+					consoleErrors.push(line);
+				});
+
+			jest.doMock('ssh2', () => ({}), {virtual: true});
+			jest.doMock(
+				'./preload/ssh2-preload.js',
+				() => ({setupSsh2Interception: jest.fn()}),
+				{virtual: true},
+			);
+			jest.doMock(
+				'./cli/dispatch.js',
+				() => {
+					throw new Error(
+						'Config file path not in allowed directory: /tmp/x.conf',
+					);
+				},
+				{virtual: true},
+			);
+
+			expect(() => {
+				jest.isolateModules(() => {
+					// eslint-disable-next-line @typescript-eslint/no-require-imports
+					require('./server-preload');
+				});
+			}).toThrow(exitError);
+
+			const text = consoleErrors.join('\n');
+			expect(text).toContain('Config file path not in allowed directory');
+			expect(text).not.toContain('sudo');
+			expect(process.exitCode).toBe(1);
 
 			errorSpy.mockRestore();
 			mockExit.mockRestore();
