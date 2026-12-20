@@ -56,6 +56,39 @@ TLS certificates are auto-generated if missing.
 
 Config loading order: `--configPath` > `NEST_CONFIG_FILE` > `/etc/nest/nest.conf` (production) > `.env` (development).
 
+## Command line
+
+| Invocation          | Purpose                                                   |
+| ------------------- | --------------------------------------------------------- |
+| `nest`              | Start the HTTPS server (what systemd runs).               |
+| `nest plugins hash` | Recompute plugin manifest hashes and `LOCAL_CONFIG_HASH`. |
+| `nest help`         | Print usage. `--help` and `-h` are accepted too.          |
+
+`--configPath` is a server option, not a command, so
+`nest --configPath /etc/nest/nest.conf plugins hash` runs the command against
+that config.
+
+In a packaged install the config and plugins are root-owned, so run
+`nest plugins hash` with `sudo`. Running it as an ordinary user reports the
+ownership mismatch and exits; it does not print a stack trace.
+
+The packaged binary accepts no options beyond those above. An unrecognised one
+is an error rather than a server start, because a mistyped flag that silently
+boots a listener is worse than one that says so:
+
+```console
+$ nest --version
+Unknown option: --version
+nest — Nagios Rest Server
+...
+$ echo $?
+1
+```
+
+This applies only to the packaged binary. From a source checkout, node and tsx
+options legitimately reach the argument list (`npm run dev` passes `--inspect`
+after the script path), so a leading dash there is not treated as a nest option.
+
 ## HTTP API
 
 ### Routes

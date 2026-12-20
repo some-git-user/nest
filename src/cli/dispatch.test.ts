@@ -258,6 +258,79 @@ describe('cli runCli', () => {
 		expect(process.exitCode).toBe(1);
 	});
 
+	// The packaged binary reports argv[1] as the executable, so every token after
+	// it is a nest argument and none can be a node/tsx option. That is what makes
+	// rejecting an unknown flag safe there, and what it must not do from source.
+	test('rejects an unknown flag in the packaged binary instead of booting', () => {
+		expect(
+			runCli(
+				['/usr/bin/nest', '/usr/bin/nest', '--version'],
+				log,
+				'/usr/bin/nest',
+			),
+		).toBe(true);
+		expect(lines.join('\n')).toContain('Unknown option: --version');
+		expect(lines.join('\n')).toContain('Usage:');
+		expect(process.exitCode).toBe(1);
+	});
+
+	test('rejects an unknown flag alongside a valid command', () => {
+		expect(
+			runCli(
+				['/usr/bin/nest', '/usr/bin/nest', '--frobnicate', 'plugins', 'hash'],
+				log,
+				'/usr/bin/nest',
+			),
+		).toBe(true);
+		expect(lines.join('\n')).toContain('Unknown option: --frobnicate');
+		expect(runPluginsHash).not.toHaveBeenCalled();
+	});
+
+	test('lists every unknown flag in one message', () => {
+		runCli(
+			['/usr/bin/nest', '/usr/bin/nest', '--foo', '--bar', 'help'],
+			log,
+			'/usr/bin/nest',
+		);
+		expect(lines.join('\n')).toContain('Unknown option: --foo, --bar');
+	});
+
+	test('accepts --configPath in the packaged binary (systemd ExecStart)', () => {
+		// build_deb/nest.service runs exactly this. Rejecting it would stop the
+		// service booting, so it must stay a known server flag.
+		expect(
+			runCli(
+				[
+					'/usr/bin/nest',
+					'/usr/bin/nest',
+					'--configPath',
+					'/etc/nest/nest.conf',
+				],
+				log,
+				'/usr/bin/nest',
+			),
+		).toBe(false);
+		expect(lines).toEqual([]);
+	});
+
+	test('does not reject node options when launched from source', () => {
+		// `npm run dev` is `tsx src/server-preload.ts --inspect`: a V8 flag placed
+		// after the script survives into argv, so a dash cannot be assumed to be a
+		// nest option when a script path launched us.
+		expect(
+			runCli(
+				[
+					'/usr/bin/node',
+					'/home/user/development/nest/src/server-preload.ts',
+					'--inspect',
+					'--max-old-space-size=512',
+				],
+				log,
+			),
+		).toBe(false);
+		expect(lines).toEqual([]);
+	});
+
 	test('uses console.log when no log function is provided', () => {
 		const consoleSpy = jest
 			.spyOn(console, 'log')

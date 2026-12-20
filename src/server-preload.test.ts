@@ -42,6 +42,98 @@ describe('server-preload', () => {
 			expect(mockSetupSsh2Interception).toHaveBeenCalledTimes(1);
 		});
 
+		// Loading the config module validates the config file and throws when its
+		// ownership is wrong. That throw happens while dispatch is being required,
+		// so without this boundary the operator gets a stack trace into the bundle
+		// instead of the reason and the sudo remedy.
+		test('reports a config load failure readably and exits 1', () => {
+			const consoleErrors: string[] = [];
+			const mockError = new Error(
+				'Insecure config file ownership for /etc/nest/nest.conf: owner uid 0 does not match process uid 1000',
+			);
+			const exitError = new Error('process.exit');
+			const mockExit = jest.spyOn(process, 'exit').mockImplementation((() => {
+				throw exitError;
+			}) as never);
+			const errorSpy = jest
+				.spyOn(console, 'error')
+				.mockImplementation((line: string) => {
+					consoleErrors.push(line);
+				});
+
+			jest.doMock('ssh2', () => ({}), {virtual: true});
+			jest.doMock(
+				'./preload/ssh2-preload.js',
+				() => ({setupSsh2Interception: jest.fn()}),
+				{virtual: true},
+			);
+			jest.doMock(
+				'./cli/dispatch.js',
+				() => {
+					throw mockError;
+				},
+				{virtual: true},
+			);
+
+			expect(() => {
+				jest.isolateModules(() => {
+					// eslint-disable-next-line @typescript-eslint/no-require-imports
+					require('./server-preload');
+				});
+			}).toThrow(exitError);
+
+			const text = consoleErrors.join('\n');
+			expect(text).toContain('Insecure config file ownership');
+			expect(text).toContain('run this command with sudo');
+			expect(process.exitCode).toBe(1);
+			expect(mockExit).toHaveBeenCalledWith(1);
+
+			errorSpy.mockRestore();
+			mockExit.mockRestore();
+			process.exitCode = undefined;
+		});
+
+		test('reports a non-Error config failure without crashing', () => {
+			const consoleErrors: string[] = [];
+			const exitError = new Error('process.exit');
+			const mockExit = jest.spyOn(process, 'exit').mockImplementation((() => {
+				throw exitError;
+			}) as never);
+			const errorSpy = jest
+				.spyOn(console, 'error')
+				.mockImplementation((line: string) => {
+					consoleErrors.push(line);
+				});
+
+			jest.doMock('ssh2', () => ({}), {virtual: true});
+			jest.doMock(
+				'./preload/ssh2-preload.js',
+				() => ({setupSsh2Interception: jest.fn()}),
+				{virtual: true},
+			);
+			jest.doMock(
+				'./cli/dispatch.js',
+				() => {
+					// eslint-disable-next-line @typescript-eslint/no-throw-literal
+					throw 'bare string failure';
+				},
+				{virtual: true},
+			);
+
+			expect(() => {
+				jest.isolateModules(() => {
+					// eslint-disable-next-line @typescript-eslint/no-require-imports
+					require('./server-preload');
+				});
+			}).toThrow(exitError);
+
+			expect(consoleErrors.join('\n')).toContain('bare string failure');
+
+			errorSpy.mockRestore();
+			mockExit.mockRestore();
+			process.exitCode = undefined;
+		});
+
 		test('exits without starting the server when runCli handles a command', () => {
 			const mockSetupSsh2Interception = jest.fn();
 			const serverRequireMarker = jest.fn();

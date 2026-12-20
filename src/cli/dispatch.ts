@@ -43,6 +43,17 @@ const isLauncherArg = (arg: string, execPath: string): boolean =>
 	arg === execPath || SCRIPT_PATH.test(arg);
 
 /**
+ * True when running as the packaged single-file binary rather than from source.
+ *
+ * The SEA binary reports argv[1] as the executable itself; a source checkout is
+ * launched as `node <script>` or `tsx <script>`, so argv[1] is a script path.
+ * That distinction is what makes strict flag validation safe: only the binary is
+ * guaranteed to receive nothing but nest's own arguments.
+ */
+const isPackagedInvocation = (argv: string[], execPath: string): boolean =>
+	argv.length > 1 && argv[1] === execPath;
+
+/**
  * Drop the leading executable and script from `process.argv`.
  *
  * Development launches as `argv = [node, script, ...args]`, so argv[1] is a
@@ -72,6 +83,18 @@ export const runCli = (
 	// hash` still runs the command. A flag that takes a separate value is
 	// identified by the known set; everything else is treated as a bare flag.
 	const FLAGS_WITH_VALUE = new Set(['--configPath']);
+
+	// Only the packaged binary has a closed set of accepted flags. A source
+	// checkout reaches this module through node or tsx, and a V8 or inspector
+	// flag written after the script path survives into argv (`npm run dev`
+	// passes `--inspect` exactly that way), so there an unrecognised dash cannot
+	// be assumed to be a nest option at all. The SEA binary reports argv[1] as
+	// the executable and receives nothing but nest's own arguments, so there an
+	// unrecognised flag is a typo, and booting a server instead of saying so is
+	// the failure this guards against.
+	const packaged = isPackagedInvocation(argv, execPath);
+
+	const unknownFlags: string[] = [];
 	const args: string[] = [];
 	for (let i = 0; i < tokens.length; i += 1) {
 		const token = tokens[i];
@@ -82,7 +105,19 @@ export const runCli = (
 
 		if (FLAGS_WITH_VALUE.has(token)) {
 			i += 1;
+			continue;
 		}
+
+		if (packaged) {
+			unknownFlags.push(token);
+		}
+	}
+
+	if (unknownFlags.length > 0) {
+		log(`Unknown option: ${unknownFlags.join(', ')}`);
+		printUsage(log);
+		process.exitCode = 1;
+		return true;
 	}
 
 	if (args.length === 0) {
