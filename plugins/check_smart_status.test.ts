@@ -1346,6 +1346,85 @@ describe('Branch Coverage - ATA Performance Data', () => {
 		expect(reallocatedData).toBeUndefined();
 	});
 
+	it('should omit attributes whose parsed value smartctl left absent', async () => {
+		// smartctl drops the `parsed` key entirely when it cannot decode the raw
+		// value. It must not reach performance data as `value: undefined`, which
+		// the transport rejects and logs as invalid performanceData.
+		const mockAtaWithoutParsed = {
+			json_format_version: [1, 0] as [number, number],
+			smartctl: {version: [7, 4] as [number, number], exit_status: 0},
+			device: {name: '/dev/sda', type: 'sat', protocol: 'ATA'},
+			model_name: 'Test ATA Drive',
+			smart_status: {passed: true},
+			temperature: {current: 30},
+			ata_smart_attributes: {
+				table: [
+					{
+						id: 5,
+						name: 'Reallocated_Sector_Ct',
+						value: 100,
+						worst: 100,
+						thresh: 10,
+					},
+					{
+						id: 197,
+						name: 'Current_Pending_Sector',
+						value: 100,
+						worst: 100,
+						thresh: 0,
+					},
+					{
+						// Decodable and legitimately zero: must survive, so that a
+						// future `||` in place of `??` cannot discard real readings.
+						id: 198,
+						name: 'Offline_Uncorrectable',
+						value: 100,
+						worst: 100,
+						thresh: 0,
+						parsed: 0,
+					},
+					{
+						id: 199,
+						name: 'UDMA_CRC_Error_Count',
+						value: 100,
+						worst: 100,
+						thresh: 0,
+					},
+				],
+			},
+		};
+
+		const result = await checkSmartStatus({
+			device: '/dev/sda',
+			execFile: jest.fn().mockReturnValue(JSON.stringify(mockAtaWithoutParsed)),
+		});
+
+		// An undecodable attribute is unknown, not a problem: no false alert.
+		expect(result.code).toBe(NagiosReturnCodes.OK);
+		expect(result.message).not.toContain('Reallocated Sectors');
+		expect(result.message).not.toContain('Pending Sectors');
+		expect(result.message).not.toContain('Uncorrectable Errors');
+		expect(result.message).not.toContain('CRC Errors');
+
+		const labels = result.performanceData?.map((pd) => pd.label) ?? [];
+		expect(labels).not.toContain('reallocated_sectors');
+		expect(labels).not.toContain('pending_sectors');
+
+		// Positive control: a decodable zero is real data and must be reported.
+		expect(labels).toContain('uncorrectable_errors');
+		const uncorrectable = result.performanceData?.find(
+			(pd) => pd.label === 'uncorrectable_errors',
+		);
+		expect(uncorrectable?.value).toBe(0);
+
+		// Every surviving entry carries a real number, so nothing is dropped.
+		expect(result.performanceData).toBeDefined();
+		for (const entry of result.performanceData ?? []) {
+			expect(entry.value).toBeDefined();
+			expect(Number.isFinite(Number(entry.value))).toBe(true);
+		}
+	});
+
 	it('should handle ATA drive with missing attributes table', async () => {
 		const mockAtaNoAttributes = {
 			json_format_version: [1, 0] as [number, number],

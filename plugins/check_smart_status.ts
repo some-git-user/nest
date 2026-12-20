@@ -295,7 +295,9 @@ export const checkSmartStatus = (params: {
 				value: number;
 				worst: number;
 				thresh: number;
-				parsed: number;
+				// smartctl omits `parsed` entirely when it cannot decode the raw
+				// value, so it is absent rather than null in that case.
+				parsed?: number | null;
 			}>;
 		};
 		smartctl?: {
@@ -552,7 +554,7 @@ function extractSmartAttributesFromJson(
 		value: number;
 		worst: number;
 		thresh: number;
-		parsed: number;
+		parsed?: number | null;
 	}>,
 ): {
 	reallocatedSectors: number | null;
@@ -573,18 +575,22 @@ function extractSmartAttributesFromJson(
 	};
 
 	for (const attr of attributesTable) {
+		// `parsed` is absent when smartctl cannot decode the raw value. Collapsing
+		// it to null here keeps every consumer's `!== null` check honest; assigning
+		// it through would store undefined and defeat those checks.
+		const parsed = attr.parsed ?? null;
 		switch (attr.id) {
 			case 5: // Reallocated_Sector_Ct
-				attributes.reallocatedSectors = attr.parsed;
+				attributes.reallocatedSectors = parsed;
 				break;
 			case 197: // Current_Pending_Sector
-				attributes.pendingSectors = attr.parsed;
+				attributes.pendingSectors = parsed;
 				break;
 			case 198: // Offline_Uncorrectable
-				attributes.uncorrectableErrors = attr.parsed;
+				attributes.uncorrectableErrors = parsed;
 				break;
 			case 199: // UDMA_CRC_Error_Count
-				attributes.crcErrors = attr.parsed;
+				attributes.crcErrors = parsed;
 				break;
 		}
 	}
