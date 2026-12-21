@@ -442,6 +442,9 @@ export const piholeRequest: PiholeRequest = (url, options) =>
 							json = undefined;
 						}
 					}
+					/* istanbul ignore next -- the response callback only fires once
+					 * headers have been parsed, so statusCode is always set; the
+					 * fallback exists solely because the type allows undefined. */
 					resolve({status: response.statusCode ?? 0, json});
 				});
 				response.on('error', (error) => {
