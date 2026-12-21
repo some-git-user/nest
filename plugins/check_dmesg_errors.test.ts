@@ -1,3 +1,5 @@
+import {execFileSync} from 'child_process';
+import {unlinkSync, writeFileSync} from 'fs';
 import {checkDmesgErrors, getLevelFlag, meta} from './check_dmesg_errors';
 
 // Sample dmesg output for testing
@@ -749,8 +751,8 @@ describe('checkDmesgErrors', () => {
 			});
 
 			expect(mockedExecSync).toHaveBeenCalled();
-			expect(result.code).toBe(1); // WARNING
-			expect(result.message).toContain('WARNING');
+			expect(result.code).toBe(3); // UNKNOWN: the check could not run
+			expect(result.message).toContain('UNKNOWN');
 		});
 
 		it('should handle dmesg command failure', async () => {
@@ -770,7 +772,7 @@ describe('checkDmesgErrors', () => {
 			});
 
 			expect(mockedExecSync).toHaveBeenCalled();
-			expect(result.code).toBe(1);
+			expect(result.code).toBe(3);
 			expect(result.performanceData).toBeDefined();
 		});
 
@@ -791,7 +793,7 @@ describe('checkDmesgErrors', () => {
 			});
 
 			expect(mockedExecSync).toHaveBeenCalled();
-			expect(result.code).toBe(1);
+			expect(result.code).toBe(3);
 			expect(result.performanceData).toBeDefined();
 		});
 
@@ -803,8 +805,8 @@ describe('checkDmesgErrors', () => {
 				level: 3,
 			});
 
-			expect(result.code).toBe(1);
-			expect(result.message).toContain('WARNING');
+			expect(result.code).toBe(3);
+			expect(result.message).toContain('UNKNOWN');
 			expect(result.message).toContain('Cannot read kernel ring buffer');
 		});
 
@@ -838,6 +840,7 @@ describe('checkDmesgErrors', () => {
 				'--level=err+',
 				'--time-format=iso',
 				'--nopager',
+				'--decode',
 				'--since',
 				'7200 seconds ago',
 			]);
@@ -1014,10 +1017,10 @@ describe('checkDmesgErrors', () => {
 			expect(totalMessages?.value).toBe(1000);
 		});
 
-		it('should truncate critical messages to 80 characters', async () => {
+		it('should truncate critical messages to 200 characters', async () => {
 			const longMessageOutput =
 				'[12345.678901] kern.err: ' +
-				'A'.repeat(100) +
+				'A'.repeat(300) +
 				' - this is a very long error message that should be truncated';
 			mockedExecSync.mockReturnValue(longMessageOutput);
 
@@ -1027,8 +1030,13 @@ describe('checkDmesgErrors', () => {
 				timeRange: 3600,
 			});
 
-			expect(result.message).toBeDefined();
-			// The internal extractCriticalIssues should truncate to 80 chars
+			expect(result.code).toBe(1);
+			// summarizeRecords caps each rendered line at MAX_ISSUE_CHARS (200)
+			// and marks the cut with an ellipsis.
+			const details = result.message.split(' :: ')[1];
+			expect(details).toBeDefined();
+			expect(details.length).toBeLessThanOrEqual(200);
+			expect(details.endsWith('\u2026')).toBe(true);
 		});
 
 		it('should handle multiple error types in single output', async () => {
@@ -1080,6 +1088,234 @@ describe('checkDmesgErrors', () => {
 		});
 	});
 
+	describe('decoded severity prefixes', () => {
+		// Real `dmesg --level=err+ --time-format=iso --decode` output from
+		// debian-server (192.168.111.50) after the 2026-12-20 20:51 boot.
+		const decodedOutput = [
+			'kern  :err   : 2026-12-20T20:50:17,654627+01:00 denverton-pinctrl denverton-pinctrl.0: probe with driver denverton-pinctrl failed with error -61',
+			'kern  :err   : 2026-12-20T20:50:56,029614+01:00 systemd[1]: Legacy cgroup v1 configured. This will stop being supported soon.',
+			'kern  :err   : 2026-12-20T20:50:56,030192+01:00 systemd[1]: Will proceed with cgroup v2 after 30 s.',
+			'kern  :err   : 2026-12-20T20:50:56,030220+01:00 systemd[1]: Set systemd.unified_cgroup_hierarchy=1 to switch to cgroup v2 or set SYSTEMD_CGROUP_ENABLE_LEGACY_FORCE=1 to reenable v1 temporarily.',
+		].join('\n');
+
+		const findCount = (
+			performanceData: unknown,
+			label: string,
+		): number | undefined =>
+			(performanceData as Array<{label: string; value: number}>).find(
+				(pd) => pd.label === label,
+			)?.value;
+
+		it('counts every record by the level the kernel assigned', async () => {
+			mockedExecSync.mockReturnValue(decodedOutput);
+
+			const result = await checkDmesgErrors({
+				execSync: mockedExecSync,
+				level: 3,
+			});
+
+			// Keyword matching saw one error here and dropped the three
+			// systemd records; the kernel marked all four as err.
+			expect(result.code).toBe(1);
+			expect(findCount(result.performanceData, 'err_count')).toBe(4);
+			expect(findCount(result.performanceData, 'total_messages')).toBe(4);
+		});
+
+		it('names the offending records in the message', async () => {
+			mockedExecSync.mockReturnValue(decodedOutput);
+
+			const result = await checkDmesgErrors({
+				execSync: mockedExecSync,
+				level: 3,
+			});
+
+			expect(result.message).toContain('denverton-pinctrl');
+			expect(result.message).toContain('failed with error -61');
+		});
+
+		it('escapes the decode prefix so patterns still anchor on the message', async () => {
+			mockedExecSync.mockReturnValue(decodedOutput);
+
+			const result = await checkDmesgErrors({
+				execSync: mockedExecSync,
+				level: 3,
+				pattern: '^2026-12-20T20:50:17',
+			});
+
+			expect(findCount(result.performanceData, 'total_messages')).toBe(1);
+			expect(result.message).toContain('denverton-pinctrl');
+			expect(result.message).not.toContain('systemd');
+		});
+
+		it('drops a whole multi-line record via ignorePatterns', async () => {
+			mockedExecSync.mockReturnValue(
+				[
+					'kern  :err   : 2026-12-20T20:50:17,654627+01:00 denverton-pinctrl denverton-pinctrl.0: probe with driver',
+					'                                                              denverton-pinctrl failed with error -61',
+					'kern  :err   : 2026-12-20T20:50:56,029614+01:00 systemd[1]: Legacy cgroup v1 configured.',
+				].join('\n'),
+			);
+
+			const result = await checkDmesgErrors({
+				execSync: mockedExecSync,
+				level: 3,
+				ignorePatterns: 'denverton-pinctrl',
+			});
+
+			expect(findCount(result.performanceData, 'total_messages')).toBe(1);
+			expect(findCount(result.performanceData, 'err_count')).toBe(1);
+			expect(result.message).toContain('Legacy cgroup v1');
+			expect(result.message).not.toContain('denverton');
+		});
+
+		it('folds a continuation line into its record', async () => {
+			mockedExecSync.mockReturnValue(
+				[
+					'kern  :err   : 2026-12-20T20:50:17,654627+01:00 denverton-pinctrl: probe failed',
+					'                                                              with error -61',
+				].join('\n'),
+			);
+
+			const result = await checkDmesgErrors({
+				execSync: mockedExecSync,
+				level: 3,
+			});
+
+			expect(findCount(result.performanceData, 'total_messages')).toBe(1);
+			expect(result.message).toContain('probe failed with error -61');
+		});
+
+		it('treats notice, info and debug records as uncounted', async () => {
+			mockedExecSync.mockReturnValue(
+				[
+					'kern  :notice: 2026-12-20T20:50:17,654627+01:00 noticed thing',
+					'kern  :info  : 2026-12-20T20:50:17,654627+01:00 informative thing',
+					'kern  :debug : 2026-12-20T20:50:17,654627+01:00 debug thing',
+				].join('\n'),
+			);
+
+			const result = await checkDmesgErrors({
+				execSync: mockedExecSync,
+				level: 4,
+			});
+
+			expect(result.code).toBe(0);
+			expect(findCount(result.performanceData, 'total_messages')).toBe(3);
+			expect(findCount(result.performanceData, 'err_count')).toBe(0);
+			expect(findCount(result.performanceData, 'warn_count')).toBe(0);
+		});
+
+		it('falls back to keywords for an unrecognised level name', async () => {
+			mockedExecSync.mockReturnValue(
+				'kern  :verbose: 2026-12-20T20:50:17,654627+01:00 disk I/O error on sda',
+			);
+
+			const result = await checkDmesgErrors({
+				execSync: mockedExecSync,
+				level: 3,
+			});
+
+			expect(result.code).toBe(1);
+			expect(findCount(result.performanceData, 'err_count')).toBe(1);
+		});
+
+		it('honours the kernel level over contradictory wording', async () => {
+			// Says "error", but the kernel logged it as a warning: informational.
+			mockedExecSync.mockReturnValue(
+				'kern  :warn  : 2026-12-20T20:50:17,654627+01:00 probe reported error -61, ignoring',
+			);
+
+			const result = await checkDmesgErrors({
+				execSync: mockedExecSync,
+				level: 4,
+			});
+
+			expect(result.code).toBe(0);
+			expect(findCount(result.performanceData, 'err_count')).toBe(0);
+			expect(findCount(result.performanceData, 'warn_count')).toBe(1);
+		});
+
+		it('escalates to CRITICAL from a decoded crit record and shows it', async () => {
+			mockedExecSync.mockReturnValue(
+				'kern  :crit  : 2026-12-20T20:50:17,654627+01:00 EXT4-fs (sda1): error mounting root',
+			);
+
+			const result = await checkDmesgErrors({
+				execSync: mockedExecSync,
+				level: 2,
+			});
+
+			expect(result.code).toBe(2);
+			expect(result.message).toContain('EXT4-fs (sda1)');
+		});
+
+		it('caps the listed records and reports how many were omitted', async () => {
+			mockedExecSync.mockReturnValue(
+				Array.from(
+					{length: 7},
+					(_, i) =>
+						`kern  :err   : 2026-12-20T20:50:17,654627+01:00 failure number ${i}`,
+				).join('\n'),
+			);
+
+			const result = await checkDmesgErrors({
+				execSync: mockedExecSync,
+				level: 3,
+			});
+
+			expect(findCount(result.performanceData, 'err_count')).toBe(7);
+			expect(result.message).toContain('failure number 4');
+			expect(result.message).not.toContain('failure number 5');
+			expect(result.message).toContain('(+2 more)');
+		});
+
+		it('truncates an over-long record instead of emitting it whole', async () => {
+			mockedExecSync.mockReturnValue(
+				`kern  :err   : 2026-12-20T20:50:17,654627+01:00 ${'x'.repeat(400)}`,
+			);
+
+			const result = await checkDmesgErrors({
+				execSync: mockedExecSync,
+				level: 3,
+			});
+
+			expect(result.message.length).toBeLessThan(400);
+			expect(result.message).toContain('\u2026');
+		});
+
+		it('collapses the whitespace of a folded record onto one line', async () => {
+			mockedExecSync.mockReturnValue(
+				[
+					'kern  :err   : 2026-12-20T20:50:17,654627+01:00 first',
+					'                                                                    second',
+				].join('\n'),
+			);
+
+			const result = await checkDmesgErrors({
+				execSync: mockedExecSync,
+				level: 3,
+			});
+
+			expect(result.message).not.toMatch(/\s{2,}/);
+		});
+	});
+
+	it('neutralises pipes so perf data cannot be corrupted', async () => {
+		// Nagios splits the first output line at the first `|`, so a pipe
+		// from a kernel message would cut the alert and poison the metrics.
+		mockedExecSync.mockReturnValue(
+			'kern  :err   : 2026-12-20T20:50:17,654627+01:00 eth0: link down | reason=loss of carrier',
+		);
+
+		const result = await checkDmesgErrors({
+			execSync: mockedExecSync,
+			level: 3,
+		});
+
+		expect(result.message).not.toContain('|');
+		expect(result.message).toContain('link down ! reason=loss of carrier');
+	});
+
 	describe('params property', () => {
 		it('should have valid parameter definitions', () => {
 			expect(meta.params).toBeInstanceOf(Array);
@@ -1096,5 +1332,141 @@ describe('checkDmesgErrors', () => {
 			const patternParam = meta.params.find((p) => p.name === 'pattern');
 			expect(patternParam).toBeDefined();
 		});
+	});
+});
+
+/*
+ * The fixtures above are hand-written approximations of `dmesg --decode`.
+ * These cases run the real util-linux formatter, because its exact padding is
+ * what the prefix parser depends on: `notice` fills the six-column level field
+ * and is emitted as `:notice:` with no trailing space, which a plausible
+ * looking `\s+:` silently fails to match.
+ */
+describe('checkDmesgErrors against the real dmesg formatter', () => {
+	let fixtureCounter = 0;
+	const realDecode = (body: string): string => {
+		const fixture = `/tmp/nest-dmesg-fixture-${process.pid}-${++fixtureCounter}.dmesg`;
+		writeFileSync(fixture, body);
+		try {
+			return execFileSync('dmesg', ['-F', fixture, '--decode'], {
+				encoding: 'utf8',
+			});
+		} finally {
+			unlinkSync(fixture);
+		}
+	};
+
+	const countOf = (
+		performanceData: unknown,
+		label: string,
+	): number | undefined =>
+		(performanceData as Array<{label: string; value: number}>).find(
+			(pd) => pd.label === label,
+		)?.value;
+
+	it('parses the prefix util-linux emits for every syslog level', async () => {
+		const decoded = realDecode(
+			[
+				'<0>system unusable',
+				'<1>immediate action',
+				'<2>critical condition',
+				'<3>error condition',
+				'<4>warning condition',
+				'<5>notice condition',
+				'<6>info condition',
+				'<7>debug condition',
+			].join('\n'),
+		);
+
+		// Guard the premise: util-linux really did render decode prefixes.
+		expect(decoded).toContain('kern  :notice:');
+
+		const result = await checkDmesgErrors({
+			execSync: () => decoded,
+			level: 4,
+		});
+
+		expect(countOf(result.performanceData, 'total_messages')).toBe(8);
+		expect(countOf(result.performanceData, 'emerg_count')).toBe(1);
+		expect(countOf(result.performanceData, 'alert_count')).toBe(1);
+		expect(countOf(result.performanceData, 'crit_count')).toBe(1);
+		expect(countOf(result.performanceData, 'err_count')).toBe(1);
+		expect(countOf(result.performanceData, 'warn_count')).toBe(1);
+		expect(result.code).toBe(2);
+		expect(result.message).toContain('system unusable');
+	});
+
+	it('keeps a multi-line kernel record as one message', async () => {
+		const decoded = realDecode(
+			'<3>first line of record\n   indented continuation\n<3>second record',
+		);
+
+		const result = await checkDmesgErrors({
+			execSync: () => decoded,
+			level: 3,
+		});
+
+		expect(countOf(result.performanceData, 'total_messages')).toBe(2);
+		expect(countOf(result.performanceData, 'err_count')).toBe(2);
+		expect(result.message).toContain(
+			'first line of record indented continuation',
+		);
+	});
+
+	it('separates records whose facility leaves no space before the colon', async () => {
+		// Facilities longer than four characters consume the six-column
+		// padding, so util-linux emits `daemon:err   :` with no space before
+		// the first colon. A prefix that fails to match is folded into the
+		// record above, which let a `daemon:err` failure hide behind a
+		// `kern:info` line and report OK.
+		const decoded = realDecode(
+			'<6>normal boot message\n<27>hardware failure detected on /dev/sda',
+		);
+		expect(decoded).toContain('daemon:err');
+
+		const result = await checkDmesgErrors({
+			execSync: () => decoded,
+			level: 3,
+		});
+
+		expect(countOf(result.performanceData, 'total_messages')).toBe(2);
+		expect(countOf(result.performanceData, 'err_count')).toBe(1);
+		expect(result.code).toBe(1);
+		expect(result.message).toContain('hardware failure detected on /dev/sda');
+		expect(result.message).not.toContain('normal boot message');
+	});
+
+	it('escalates to CRITICAL for a long-facility crit record', async () => {
+		const decoded = realDecode(
+			'<3>recoverable error\n<82>authentication service critical',
+		);
+		expect(decoded).toContain('authpriv:crit');
+
+		const result = await checkDmesgErrors({
+			execSync: () => decoded,
+			level: 3,
+		});
+
+		expect(countOf(result.performanceData, 'crit_count')).toBe(1);
+		expect(countOf(result.performanceData, 'err_count')).toBe(1);
+		expect(result.code).toBe(2);
+	});
+
+	it('does not degrade when the first record uses a long facility', async () => {
+		// The grouping anchor is the first line. If it does not match, the
+		// whole output is treated as undecoded and every prefix leaks into the
+		// message text as keyword-matching noise.
+		const decoded = realDecode('<27>daemon reports an error\n<3>kernel error');
+		expect(decoded.startsWith('daemon:')).toBe(true);
+
+		const result = await checkDmesgErrors({
+			execSync: () => decoded,
+			level: 3,
+		});
+
+		expect(countOf(result.performanceData, 'total_messages')).toBe(2);
+		expect(countOf(result.performanceData, 'err_count')).toBe(2);
+		expect(result.message).not.toContain('daemon:');
+		expect(result.message).not.toContain('kern  :');
 	});
 });

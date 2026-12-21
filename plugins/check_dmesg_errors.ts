@@ -46,6 +46,14 @@ export const meta: PluginMeta = {
 <tr><td><code>ignorePatterns</code></td><td>string (regex)</td><td>-</td><td>Regular expression pattern to exclude messages from results</td></tr>
 </table>
 
+<h2>How severity is decided</h2>
+<p>Each message is classified by the log level the kernel itself attached to it
+(<code>dmesg --decode</code>), not by words in the text. A message logged at
+<code>err</code> is an error even when it reads like a warning, and one logged
+at <code>warn</code> stays informational even when it contains the word
+"error". The alert lists the matching messages so it can be triaged without
+shell access to the host.</p>
+
 <h2>Return Codes</h2>
 <table>
 <tr><th>Code</th><th>Status</th><th>Description</th></tr>
@@ -55,14 +63,13 @@ export const meta: PluginMeta = {
 <tr><td>3</td><td>UNKNOWN</td><td>Plugin execution error</td></tr>
 </table>
 
-<h2>Common Error Patterns Detected</h2>
-<ul>
-<li>I/O errors (<code>I/O error</code>)</li>
-<li>Out of Memory killer (<code>OOM killer</code>, <code>Out of memory</code>)</li>
-<li>Kernel panics (<code>kernel panic</code>, <code>panic</code>)</li>
-<li>Segmentation faults (<code>segfault</code>, <code>Oops</code>)</li>
-<li>Fatal errors (<code>fatal</code>, <code>corruption</code>)</li>
-</ul>
+<h2>Keyword fallback</h2>
+<p>Records that arrive without a <code>--decode</code> prefix are scored by
+matching words such as <code>I/O error</code>,
+<code>OOM killer</code>, <code>kernel panic</code>, <code>Oops</code>,
+<code>segfault</code>, <code>fatal</code> or <code>corruption</code>. This is a
+degraded mode: prose is a poor proxy for a log level, so prefer a util-linux
+that supports <code>--decode</code>.</p>
 
 <h2>Examples</h2>
 <h3>Check for recent errors (last hour)</h3>
@@ -168,6 +175,138 @@ const zeroCountPerformanceData = () => [
  * pathological pattern fails this check instead of freezing the process.
  */
 const REGEX_TIMEOUT_MS = 2000;
+
+/**
+ * Wall-clock budget (ms) for the `dmesg` invocation itself.
+ *
+ * Reading the ring buffer is normally instantaneous, but the plugin runs inside
+ * a long-lived server: a wedged call would hold the monitoring check open
+ * indefinitely and eventually exhaust the monitoring plugin timeout without
+ * ever producing a result. A killed call surfaces through the same error path
+ * as any other failure, so the check reports instead of hanging.
+ */
+const DMESG_TIMEOUT_MS = 10_000;
+
+/**
+ * Prefix that `dmesg --decode` puts in front of every record, e.g.
+ * `kern  :err   : 2026-12-20T20:50:17,654627+01:00 message text`.
+ *
+ * The level is padded to six columns, so the shorter names are followed by
+ * spaces (`:err   :`) while `notice` is not (`:notice:`). The trailing `\s*`
+ * is required: demanding a space would silently miss every notice record, and
+ * an unmatched line is folded into the record above it.
+ *
+ * The facility is padded to six columns too, which cuts the other way: a name
+ * shorter than six leaves spaces before its colon (`kern  :`), while a longer
+ * one consumes them (`daemon:`, `authpriv:`). Requiring whitespace there would
+ * drop every long-facility record into the record above it, so a `daemon:err`
+ * hardware failure sitting under a `kern:info` line would report OK. `\s*:`
+ * matches both spacings.
+ *
+ * The facility name is not captured: only the level is needed, and the
+ * facility (`kern`, `user`, ...) carries no severity information.
+ */
+const DECODED_PREFIX_RE = /^\s*\w+\s*:(\w+)\s*:\s/;
+
+/** Syslog severity names as rendered by `dmesg --decode`. */
+const SEVERITY_NAMES = [
+	'emerg',
+	'alert',
+	'crit',
+	'err',
+	'warn',
+	'notice',
+	'info',
+	'debug',
+] as const;
+
+type SeverityName = (typeof SEVERITY_NAMES)[number];
+
+/**
+ * A kernel record after grouping: the level the kernel itself assigned (or
+ * `null` when the line carried no `--decode` prefix), plus the full text with
+ * continuation lines folded in.
+ */
+type DmesgRecord = {
+	level: SeverityName | null;
+	text: string;
+};
+
+/**
+ * Group raw `dmesg --decode` output into records.
+ *
+ * `--decode` writes one prefix per *record*, but a record may span several
+ * physical lines: the kernel allows multi-line messages, and dmesg indents the
+ * remainder instead of repeating the prefix. Splitting on newlines alone would
+ * turn one kernel message into several, each counted separately and each
+ * missing its severity. A line without a prefix therefore belongs to the
+ * record above it.
+ */
+function groupDecodedRecords(lines: string[]): DmesgRecord[] {
+	// Only fold when the output really is in decode format. Without the prefix
+	// on the first record there is nothing to anchor a continuation to, and
+	// plain `dmesg` output is one record per line.
+	if (lines.length === 0 || !DECODED_PREFIX_RE.test(lines[0])) {
+		return lines.map((line) => ({level: null, text: line.trim()}));
+	}
+
+	const records: DmesgRecord[] = [];
+
+	for (const line of lines) {
+		const match = DECODED_PREFIX_RE.exec(line);
+		if (match) {
+			const rawLevel = match[1].toLowerCase();
+			const level = (SEVERITY_NAMES as readonly string[]).includes(rawLevel)
+				? (rawLevel as SeverityName)
+				: null;
+			records.push({level, text: line.slice(match[0].length)});
+		} else {
+			records[records.length - 1].text += ` ${line.trim()}`;
+		}
+	}
+
+	return records;
+}
+
+/**
+ * Budgets for the offending lines appended to the plugin output.
+ *
+ * Nagios truncates the first line of plugin output, and the `check_nest.sh`
+ * transport carries the whole result on a single line, so the details have to
+ * be bounded rather than emitted in full.
+ */
+const MAX_ISSUE_LINES = 5;
+const MAX_ISSUE_CHARS = 200;
+
+/**
+ * Render the offending records for the summary line.
+ *
+ * Deliberately unconditional for any non-OK result: a check that reports a
+ * count without the matching text cannot be triaged from the alert alone, and
+ * a keyword allowlist of "interesting enough to show" patterns silently
+ * produces exactly that. Every line that caused the state is shown, truncated,
+ * with a remainder count when they do not all fit.
+ */
+function summarizeRecords(records: DmesgRecord[]): string {
+	const shown = records.slice(0, MAX_ISSUE_LINES);
+	const parts = shown.map((record) => {
+		// Whitespace is collapsed and `|` is neutralised: the whole result is
+		// carried on one line by the transport, and Nagios reads everything
+		// after a pipe as performance data. A kernel message containing a pipe
+		// would otherwise truncate the alert and corrupt the metrics.
+		const text = record.text.replace(/\s+/g, ' ').replace(/\|/g, '!').trim();
+		return text.length > MAX_ISSUE_CHARS
+			? `${text.slice(0, MAX_ISSUE_CHARS - 1)}\u2026`
+			: text;
+	});
+
+	const remaining = records.length - shown.length;
+	if (remaining > 0) {
+		parts.push(`(+${remaining} more)`);
+	}
+
+	return parts.join('; ');
+}
 
 /**
  * Apply a case-insensitive regex to `lines`, keeping the lines where
@@ -341,7 +480,16 @@ export const checkDmesgErrors = async (params: {
 
 	// Every option is a separate argv entry: nothing is ever interpolated into a
 	// shell command string, so user input cannot inject shell commands.
-	const dmesgArgs = [`--level=${levelFlag}+`, '--time-format=iso', '--nopager'];
+	// `--decode` renders the severity the kernel attached to each record
+	// (`kern  :err   : ...`). Without it the plugin has to guess severity from
+	// words in the message, which both misclassifies real errors and cannot be
+	// trusted to explain itself.
+	const dmesgArgs = [
+		`--level=${levelFlag}+`,
+		'--time-format=iso',
+		'--nopager',
+		'--decode',
+	];
 
 	// Add time filtering if specified
 	if (timeRange > 0) {
@@ -359,6 +507,7 @@ export const checkDmesgErrors = async (params: {
 		dmesgOutput = exec('dmesg', dmesgArgs, {
 			encoding: 'utf8',
 			maxBuffer: 10 * 1024 * 1024, // 10MB buffer
+			timeout: DMESG_TIMEOUT_MS,
 		}) as string;
 		dmesgExitCode = 0;
 	} catch (error) {
@@ -370,8 +519,8 @@ export const checkDmesgErrors = async (params: {
 	// Check for permission issues
 	if (dmesgExitCode !== 0 || dmesgOutput.includes('dmesg: permission denied')) {
 		return {
-			message: `WARNING: Cannot read kernel ring buffer. Run as root or check dmesg_restrict: ${dmesgOutput.trim()}`,
-			code: 1,
+			message: `UNKNOWN: Cannot read kernel ring buffer. Run as root or check dmesg_restrict: ${dmesgOutput.trim()}`,
+			code: 3,
 			performanceData: [
 				{
 					label: 'total_messages',
@@ -407,13 +556,18 @@ export const checkDmesgErrors = async (params: {
 		};
 	}
 
-	// Filter by custom pattern if provided. The match runs under a wall-clock
-	// timeout so a catastrophic-backtracking pattern cannot hang the process
-	// (see filterLinesByRegex); the pattern is already known to compile.
-	let filteredMessages = dmesgOutput.split('\n').filter((line) => line.trim());
+	// Group into kernel records first, then filter on the message text only.
+	// Operators anchor patterns against the message (`^2026-12-20`, `I/O error`),
+	// never against the `kern  :err   :` decoration, and a multi-line record
+	// must be matched as a whole so a continuation cannot be filtered away.
+	let records = groupDecodedRecords(
+		dmesgOutput.split('\n').filter((line) => line.trim()),
+	);
+
+	const texts = records.map((record) => record.text);
 
 	if (pattern) {
-		const kept = filterLinesByRegex(filteredMessages, pattern, true);
+		const kept = filterLinesByRegex(texts, pattern, true);
 		if (kept === null) {
 			return {
 				message: `ERROR: Regex pattern "${pattern}" exceeded ${REGEX_TIMEOUT_MS} ms and was aborted. Simplify the pattern.`,
@@ -421,25 +575,26 @@ export const checkDmesgErrors = async (params: {
 				performanceData: zeroCountPerformanceData(),
 			};
 		}
-		filteredMessages = kept;
+		const keep = new Set(kept);
+		records = records.filter((record) => keep.has(record.text));
 	}
 
 	// Filter out ignored patterns if provided (same timeout guard).
 	if (ignorePatterns) {
-		const kept = filterLinesByRegex(filteredMessages, ignorePatterns, false);
-		if (kept === null) {
+		const dropped = filterLinesByRegex(texts, ignorePatterns, true);
+		if (dropped === null) {
 			return {
 				message: `ERROR: Ignore pattern "${ignorePatterns}" exceeded ${REGEX_TIMEOUT_MS} ms and was aborted. Simplify the pattern.`,
 				code: 3,
 				performanceData: zeroCountPerformanceData(),
 			};
 		}
-		filteredMessages = kept;
+		const remove = new Set(dropped);
+		records = records.filter((record) => !remove.has(record.text));
 	}
 
 	// Analyze messages for severity
-	const severityCounts = analyzeSeverity(filteredMessages);
-	const criticalMessages = extractCriticalIssues(filteredMessages);
+	const severityCounts = analyzeSeverity(records);
 
 	// Determine return code based on findings
 	let returnCode: NagiosReturnCode = 0;
@@ -465,16 +620,27 @@ export const checkDmesgErrors = async (params: {
 		message = `OK: No kernel errors found in the last ${timeRange} seconds`;
 	}
 
-	// Add summary to message if there are issues
-	if (returnCode > 0 && criticalMessages.length > 0) {
-		message += ` | Top issues: ${criticalMessages.slice(0, 3).join('; ')}`;
+	// Spell out what was found. A count alone is not actionable: whoever
+	// receives the alert cannot tell a disk failure from a harmless probe
+	// mismatch, and the ring buffer is not readable by an unprivileged account.
+	if (returnCode > 0) {
+		const offending = records.filter((record) => {
+			const severity = classify(record);
+			return (
+				severity === 'emerg' ||
+				severity === 'alert' ||
+				severity === 'crit' ||
+				severity === 'err'
+			);
+		});
+		message += ` :: ${summarizeRecords(offending)}`;
 	}
 
 	// Build performance data
 	const performanceData = [
 		{
 			label: 'total_messages',
-			value: filteredMessages.length,
+			value: records.length,
 			uom: 'count',
 		},
 		{
@@ -496,8 +662,6 @@ export const checkDmesgErrors = async (params: {
 			label: 'err_count',
 			value: severityCounts.err,
 			uom: 'count',
-			warn: '1',
-			crit: '5',
 		},
 		{
 			label: 'warn_count',
@@ -532,10 +696,69 @@ export function getLevelFlag(level: number): string {
 }
 
 /**
- * Analyze messages for severity levels
- * Based on kernel log level prefixes from syslog(2)
+ * Keyword fallback used when a record carries no `--decode` level.
+ *
+ * This is a last resort, not a co-equal signal: matching prose means a message
+ * that merely contains the word "error" is counted as an error, and one that
+ * describes a real failure without those words is not. `probe with driver ...
+ * failed with error -61` was classified as a single error while three genuine
+ * err-level records next to it were silently dropped, because only one of the
+ * four happened to hit a keyword.
  */
-function analyzeSeverity(messages: string[]): {
+const KEYWORD_SEVERITIES: Array<[SeverityName, RegExp[]]> = [
+	[
+		'emerg',
+		[/\bemerg\b/i, /\bpanic\b/i, /\bkernel panic\b/i, /\bunrecoverable\b/i],
+	],
+	['alert', [/\balert\b/i, /\baction required\b/i, /\bimmediate action\b/i]],
+	['crit', [/\bcrit\b/i, /\bcritical\b/i, /\bfatal\b/i, /\bcorruption\b/i]],
+	[
+		'err',
+		[
+			/\berr\b/i,
+			/\berror\b/i,
+			/\bfailed\b/i,
+			/\bfailure\b/i,
+			/\bI\/O error\b/i,
+			/\bOOM killer\b/i,
+			/\bOut of memory\b/i,
+			/\bOops\b/i,
+			/\bsegfault\b/i,
+		],
+	],
+	['warn', [/\bwarn\b/i, /\bwarning\b/i, /\bdeprecated\b/i, /\bobsolete\b/i]],
+];
+
+/**
+ * Severity of one record: the kernel's own level when known, otherwise the
+ * keyword fallback. `notice`/`info`/`debug` are reported as `null` because the
+ * plugin does not count them.
+ */
+function classify(record: DmesgRecord): SeverityName | null {
+	if (record.level) {
+		return record.level === 'notice' ||
+			record.level === 'info' ||
+			record.level === 'debug'
+			? null
+			: record.level;
+	}
+
+	for (const [severity, patterns] of KEYWORD_SEVERITIES) {
+		if (patterns.some((p) => p.test(record.text))) {
+			return severity;
+		}
+	}
+
+	return null;
+}
+
+/**
+ * Analyze records for severity levels.
+ *
+ * The kernel's level is authoritative (syslog(2)); keywords are only consulted
+ * for output that arrived without a `--decode` prefix.
+ */
+function analyzeSeverity(records: DmesgRecord[]): {
 	emerg: number;
 	alert: number;
 	crit: number;
@@ -550,68 +773,18 @@ function analyzeSeverity(messages: string[]): {
 		warn: 0,
 	};
 
-	// Common patterns for kernel error messages
-	// These are based on actual kernel log formats
-	const severityPatterns = {
-		emerg: [
-			/\bemerg\b/i,
-			/\bpanic\b/i,
-			/\bkernel panic\b/i,
-			/\bunrecoverable\b/i,
-		],
-		alert: [/\balert\b/i, /\baction required\b/i, /\bimmediate action\b/i],
-		crit: [/\bcrit\b/i, /\bcritical\b/i, /\bfatal\b/i, /\bcorruption\b/i],
-		err: [
-			/\berr\b/i,
-			/\berror\b/i,
-			/\bfailed\b/i,
-			/\bfailure\b/i,
-			/\bI\/O error\b/i,
-			/\bOOM killer\b/i,
-			/\bOut of memory\b/i,
-			/\bOops\b/i,
-			/\bsegfault\b/i,
-		],
-		warn: [/\bwarn\b/i, /\bwarning\b/i, /\bdeprecated\b/i, /\bobsolete\b/i],
-	};
-
-	for (const message of messages) {
-		if (severityPatterns.emerg.some((p) => p.test(message))) {
-			counts.emerg++;
-		} else if (severityPatterns.alert.some((p) => p.test(message))) {
-			counts.alert++;
-		} else if (severityPatterns.crit.some((p) => p.test(message))) {
-			counts.crit++;
-		} else if (severityPatterns.err.some((p) => p.test(message))) {
-			counts.err++;
-		} else if (severityPatterns.warn.some((p) => p.test(message))) {
-			counts.warn++;
+	for (const record of records) {
+		const severity = classify(record);
+		if (
+			severity === 'emerg' ||
+			severity === 'alert' ||
+			severity === 'crit' ||
+			severity === 'err' ||
+			severity === 'warn'
+		) {
+			counts[severity]++;
 		}
 	}
 
 	return counts;
-}
-
-/**
- * Extract critical issues from messages
- */
-function extractCriticalIssues(messages: string[]): string[] {
-	const criticalPatterns = [
-		/I\/O error/,
-		/OOM killer/,
-		/Out of memory/,
-		/kernel panic/,
-		/Oops/,
-		/segfault/,
-		/fatal/,
-		/corruption/,
-		/failed to/,
-		/cannot/,
-		/unable to/,
-	];
-
-	return messages
-		.filter((message) => criticalPatterns.some((p) => p.test(message)))
-		.map((message) => message.substring(0, 80)) // Truncate for readability
-		.slice(0, 10);
 }
