@@ -121,6 +121,51 @@ const baseParams = {baseUrl: 'http://pihole.example', apiKey: 'app-password'};
 const check = async (routes: Routes, params = {}) =>
 	await checkPihole({...baseParams, ...params}, makeRequest(routes));
 
+type Call = {path: string; method: string; sid?: string};
+
+/**
+ * Transport double that also records how each path was called. Needed to assert
+ * on the logout, which shares the `/api/auth` path with the login and is only
+ * distinguishable by its method.
+ */
+const makeRecordingRequest = (routes: Routes) => {
+	const calls: Call[] = [];
+	const request = jest.fn(
+		async (
+			url: string,
+			options: PiholeRequestOptions,
+		): Promise<PiholeResponse> => {
+			const path = new URL(url).pathname;
+			const method = options.method ?? 'GET';
+			calls.push({
+				path,
+				method,
+				sid: options.headers?.['X-FTL-SID'],
+			});
+			// A `METHOD /path` key wins over a bare path, so the logout can be
+			// made to fail while the login on the same path still succeeds.
+			const route = routes[`${method} ${path}`] ?? routes[path];
+			if (route === undefined) {
+				throw new Error(`unexpected request: ${url}`);
+			}
+			if (route instanceof Error) {
+				throw route;
+			}
+			return route;
+		},
+	);
+	return {request, calls};
+};
+
+const checkRecording = async (routes: Routes, params = {}) => {
+	const {request, calls} = makeRecordingRequest(routes);
+	const result = await checkPihole({...baseParams, ...params}, request);
+	return {result, calls};
+};
+
+const logoutCalls = (calls: Call[]) =>
+	calls.filter((call) => call.path === '/api/auth' && call.method === 'DELETE');
+
 describe('check_pihole meta', () => {
 	test('exposes usage for both http and shell clients', () => {
 		expect(meta.usage.http).toContain('/plugins/check-pihole');
@@ -1071,5 +1116,63 @@ describe('piholeRequest over https', () => {
 			timeoutMs: 5000,
 		});
 		expect(response).toEqual({status: 200, json: {blocking: 'enabled'}});
+	});
+});
+
+describe('check_pihole session release', () => {
+	// FTL caps concurrent API sessions (webserver.api.max_sessions, default 16)
+	// and keeps one for 30 minutes. A check that never logs out therefore leaks
+	// a seat every run and eventually fails with `api_seats_exceeded`.
+	test('logs out after a successful check', async () => {
+		const {result, calls} = await checkRecording(healthyRoutes());
+		expect(result.code).toBe(NagiosReturnCodes.OK);
+		const logout = logoutCalls(calls);
+		expect(logout).toHaveLength(1);
+		expect(logout[0].sid).toBe('sid-1');
+	});
+
+	test('logs out after a failing check', async () => {
+		const {result, calls} = await checkRecording(
+			healthyRoutes({'/api/dns/blocking': ok({blocking: 'disabled'})}),
+		);
+		expect(result.code).toBe(NagiosReturnCodes.CRITICAL);
+		expect(logoutCalls(calls)).toHaveLength(1);
+	});
+
+	test('logs out when a verdict endpoint errors', async () => {
+		const {result, calls} = await checkRecording(
+			healthyRoutes({'/api/lists': new Error('boom')}),
+		);
+		expect(result.code).toBe(NagiosReturnCodes.CRITICAL);
+		expect(logoutCalls(calls)).toHaveLength(1);
+	});
+
+	test('does not log out when authentication was never granted', async () => {
+		// No session means no seat was taken, so there is nothing to release.
+		const {calls} = await checkRecording(
+			healthyRoutes({'/api/auth': ok({session: {valid: false, sid: null}})}),
+		);
+		expect(logoutCalls(calls)).toHaveLength(0);
+	});
+
+	test('a failed logout does not change the check result', async () => {
+		const {result, calls} = await checkRecording(
+			healthyRoutes({'DELETE /api/auth': new Error('logout refused')}),
+		);
+		expect(result.code).toBe(NagiosReturnCodes.OK);
+		expect(result.message).toContain('Pi-hole healthy');
+		expect(logoutCalls(calls)).toHaveLength(1);
+	});
+
+	test('logs out exactly once even when the message bodies are fetched', async () => {
+		const {calls} = await checkRecording(
+			healthyRoutes({
+				'/api/info/messages/count': ok({count: 1}),
+				'/api/info/messages': ok({
+					messages: [{type: 'DHCP_NO_RANGES', plain: 'no ranges'}],
+				}),
+			}),
+		);
+		expect(logoutCalls(calls)).toHaveLength(1);
 	});
 });
