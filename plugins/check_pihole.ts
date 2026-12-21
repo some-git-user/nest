@@ -21,6 +21,9 @@ import type {
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 
+/** Floor for `timeoutMs`; Node reads 0 as "no timeout". */
+const MIN_TIMEOUT_MS = 1000;
+
 /**
  * Pi-hole's own per-list gravity result, as documented by the admin UI
  * (groups-lists.lp). `2` is a successful HTTP 304, not a failure.
@@ -196,6 +199,17 @@ const usageMessage = (): string =>
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/**
+ * Narrows a value that should be an array of objects.
+ *
+ * FTL's payload shape is trusted only as far as the HTTP status. A proxy that
+ * answers 200 with an HTML page, or a field that is a string instead of an
+ * array, must produce a clean check result rather than an exception escaping
+ * the plugin.
+ */
+const toRecordArray = (value: unknown): Record<string, unknown>[] =>
+	Array.isArray(value) ? value.filter(isRecord) : [];
+
 const asNumber = (value: unknown, fallback: number): number =>
 	typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 
@@ -230,8 +244,10 @@ export type ListEvaluation = {
 	failedCount: number;
 };
 
-export const evaluateLists = (lists: PiholeListEntry[]): ListEvaluation => {
-	const enabled = lists.filter((list) => list.enabled);
+export const evaluateLists = (lists: unknown): ListEvaluation => {
+	const enabled = toRecordArray(lists)
+		.filter((list) => list.enabled === true)
+		.map((list) => list as unknown as PiholeListEntry);
 	if (enabled.length === 0) {
 		return {code: NagiosReturnCodes.OK, details: [], failedCount: 0};
 	}
@@ -276,11 +292,13 @@ export type UpstreamEvaluation = {
  * FTL gives no explicit dead/alive flag to grade instead.
  */
 export const evaluateUpstreams = (
-	entries: PiholeUpstreamEntry[],
+	entries: unknown,
 	warningMs: number,
 	criticalMs: number,
 ): UpstreamEvaluation => {
-	const real = entries.filter((entry) => entry.port > 0);
+	const real = toRecordArray(entries)
+		.map((entry) => entry as unknown as PiholeUpstreamEntry)
+		.filter((entry) => typeof entry.port === 'number' && entry.port > 0);
 	if (real.length === 0) {
 		return {
 			code: NagiosReturnCodes.OK,
@@ -379,7 +397,10 @@ export const buildRequestTarget = (url: string): PiholeRequestTarget => {
 	const target = new URL(url);
 	const isHttps = target.protocol === 'https:';
 	return {
-		hostname: target.hostname,
+		// `URL.hostname` keeps the brackets of an IPv6 literal, but the options
+		// form of `http.request` passes them straight to getaddrinfo, which then
+		// fails with ENOTFOUND. Only the URL-string form strips them.
+		hostname: target.hostname.replace(/^\[(.*)\]$/, '$1'),
 		port: Number(target.port) || (isHttps ? 443 : 80),
 		path: `${target.pathname}${target.search}`,
 		isHttps,
@@ -406,12 +427,12 @@ export const piholeRequest: PiholeRequest = (url, options) =>
 				method: options.method ?? 'GET',
 				headers,
 				rejectUnauthorized: false,
-				timeout: options.timeoutMs,
 			},
 			(response) => {
 				const chunks: Buffer[] = [];
 				response.on('data', (chunk: Buffer) => chunks.push(chunk));
 				response.on('end', () => {
+					clearTimeout(deadline);
 					const body = Buffer.concat(chunks).toString('utf8');
 					let json: unknown = undefined;
 					if (body.length > 0) {
@@ -423,16 +444,29 @@ export const piholeRequest: PiholeRequest = (url, options) =>
 					}
 					resolve({status: response.statusCode ?? 0, json});
 				});
-				response.on('error', reject);
+				response.on('error', (error) => {
+					clearTimeout(deadline);
+					reject(error);
+				});
 			},
 		);
 
-		request.on('timeout', () => {
+		// A hard deadline rather than the `timeout` request option, which is only
+		// a socket *idle* timeout: every received chunk re-arms it, so a server
+		// that trickles bytes keeps the request alive forever. A monitoring check
+		// must never outrun its own deadline, so this timer bounds the whole
+		// exchange including the body. It is armed synchronously and cleared on
+		// every settling path, so it cannot keep the process alive.
+		const deadline = setTimeout(() => {
 			request.destroy(
 				new Error(`request to ${url} timed out after ${options.timeoutMs}ms`),
 			);
+		}, options.timeoutMs);
+
+		request.on('error', (error) => {
+			clearTimeout(deadline);
+			reject(error);
 		});
-		request.on('error', reject);
 		if (options.body !== undefined) {
 			request.write(options.body);
 		}
@@ -466,7 +500,12 @@ export const checkPihole = async (
 		params.warningUptimeSeconds,
 		300,
 	);
-	const timeoutMs = readNumberParam(params.timeoutMs, DEFAULT_TIMEOUT_MS);
+	// Node treats a socket timeout of 0 as "no timeout", so a mistyped
+	// `timeoutMs=0` would silently remove the only safety net.
+	const timeoutMs = Math.max(
+		MIN_TIMEOUT_MS,
+		readNumberParam(params.timeoutMs, DEFAULT_TIMEOUT_MS),
+	);
 	const skipVersionCheck = params.skipVersionCheck ?? false;
 
 	if (criticalUpstreamMs < warningUpstreamMs) {
@@ -500,6 +539,15 @@ export const checkPihole = async (
 					error: `${url} returned HTTP ${response.status}`,
 				};
 			}
+			// A 200 whose body is not an object means something other than FTL
+			// answered (a proxy error page, a captive portal). Report it rather
+			// than letting a later property access throw.
+			if (!isRecord(response.json)) {
+				return {
+					ok: false,
+					error: `${url} returned no JSON object (HTTP ${response.status})`,
+				};
+			}
 			return {ok: true, data: response.json as T};
 		} catch (error) {
 			return {
@@ -514,7 +562,16 @@ export const checkPihole = async (
 	// is required for state-changing calls, which this plugin never makes.
 	const auth = await call<{session?: {valid?: boolean; sid?: string | null}}>(
 		'/auth',
-		{method: 'POST', body: JSON.stringify({password: params.apiKey})},
+		{
+			method: 'POST',
+			// coerceParams turns an all-digit password into a Number, which would
+			// be sent as a JSON number instead of the string FTL expects. Note
+			// that a password longer than 15 digits cannot be recovered here: the
+			// loader has already lost the precision. Pi-hole generates mixed-case
+			// alphanumeric passwords, so this only bites a hand-written numeric
+			// one.
+			body: JSON.stringify({password: String(params.apiKey)}),
+		},
 	);
 	// FTL answers a wrong password with 401 rather than with an invalid session,
 	// so that status has to be reported as a credential problem: "unreachable"
@@ -623,9 +680,11 @@ export const checkPihole = async (
 			messages?: {type?: string; plain?: string}[];
 		}>('/info/messages', {sid});
 		const texts = messages.ok
-			? (messages.data.messages ?? [])
+			? toRecordArray(messages.data.messages)
 					.map((message) =>
-						`${message.type ?? 'MESSAGE'}: ${message.plain ?? ''}`.trim(),
+						`${typeof message.type === 'string' ? message.type : 'MESSAGE'}: ${
+							typeof message.plain === 'string' ? message.plain : ''
+						}`.trim(),
 					)
 					.filter((text) => text.length > 0)
 			: [];
@@ -672,16 +731,27 @@ export const checkPihole = async (
 			label: 'pihole_uptime_s',
 			value: Number(uptimeSeconds.toFixed(0)),
 			uom: 's',
-			warn: String(warningUptimeSeconds),
+			// `N:` alerts below N. A bare `N` would alert above N, which is the
+			// opposite of this check and would fire on a healthy long-running FTL.
+			warn: `${warningUptimeSeconds}:`,
 		},
 		{label: 'pihole_clients', value: asNumber(clients.active, 0), uom: ''},
 	];
 
 	const status = worstOf(codes);
-	const scope = `${lists.data.lists?.length ?? 0} list(s), gravity ${gravityCount ?? 'unknown'}`;
+	const listCount = Array.isArray(lists.data.lists)
+		? lists.data.lists.length
+		: 0;
+	const scope = `${listCount} list(s), gravity ${gravityCount ?? 'unknown'}`;
 	if (status === NagiosReturnCodes.OK) {
+		// A resolver-only box has no upstreams to grade; say so rather than
+		// leaving the reader to wonder why no upstream figure was reported.
+		const note =
+			upstreamResult.worstMs === undefined
+				? ', no upstream servers in use'
+				: '';
 		return {
-			message: `OK: Pi-hole healthy at ${baseUrl} :: blocking enabled, ${scope}`,
+			message: `OK: Pi-hole healthy at ${baseUrl} :: blocking enabled, ${scope}${note}`,
 			code: status,
 			performanceData,
 		};

@@ -3,6 +3,7 @@ import http from 'http';
 import https from 'https';
 import type {AddressInfo} from 'net';
 import path from 'path';
+import {coerceParams} from '../src/controllers/dynamic-routes/helpers';
 import {NagiosReturnCodes} from '../src/types/nagios';
 import {
 	type PiholeListEntry,
@@ -270,10 +271,12 @@ describe('checkPihole healthy instance', () => {
 			warn: '150',
 			crit: '500',
 		});
+		// `300:` is the Nagios range for "alert below 300". A bare `300` would
+		// mean the opposite and fire on a healthy long-running FTL.
 		expect(byLabel.pihole_uptime_s).toMatchObject({
 			value: 3600,
 			uom: 's',
-			warn: '300',
+			warn: '300:',
 		});
 		expect(byLabel.pihole_clients).toMatchObject({value: 8});
 	});
@@ -291,6 +294,18 @@ describe('checkPihole healthy instance', () => {
 			(item) => item.label === 'pihole_upstream_ms',
 		);
 		expect(entry?.value).toBe('U');
+	});
+
+	test('authenticates subsequent requests with the session id header', async () => {
+		const request = makeRequest(healthyRoutes());
+		await checkPihole(baseParams, request);
+		const authed = request.mock.calls.filter(
+			([url]) => !new URL(url as string).pathname.endsWith('/api/auth'),
+		);
+		expect(authed.length).toBeGreaterThan(0);
+		for (const [, options] of authed) {
+			expect(options.headers).toMatchObject({'X-FTL-SID': 'sid-1'});
+		}
 	});
 
 	test('does not fetch message bodies when there are none', async () => {
@@ -368,6 +383,16 @@ describe('checkPihole gravity', () => {
 		);
 		expect(result.code).toBe(NagiosReturnCodes.CRITICAL);
 		expect(result.message).toContain('gravity database is empty');
+	});
+
+	test('names a local-only resolver in the OK message', async () => {
+		const result = await check(
+			healthyRoutes({
+				'/api/stats/upstreams': ok({upstreams: [pseudoUpstream('cache')]}),
+			}),
+		);
+		expect(result.code).toBe(NagiosReturnCodes.OK);
+		expect(result.message).toContain('no upstream servers in use');
 	});
 
 	test('reports gravity as U when the field is absent', async () => {
@@ -497,6 +522,83 @@ describe('checkPihole upstream thresholds', () => {
 });
 
 describe('checkPihole malformed payloads', () => {
+	test('is CRITICAL when a proxy answers 200 with HTML', async () => {
+		// piholeRequest turns an unparseable body into `json: undefined` while
+		// keeping the 2xx status, so this must not throw out of the plugin.
+		const result = await check(
+			healthyRoutes({'/api/auth': {status: 200, json: undefined}}),
+		);
+		expect(result.code).toBe(NagiosReturnCodes.CRITICAL);
+		expect(result.message).toContain('no JSON object');
+	});
+
+	test('is CRITICAL when a 2xx body is null', async () => {
+		const result = await check(
+			healthyRoutes({'/api/auth': {status: 200, json: null}}),
+		);
+		expect(result.code).toBe(NagiosReturnCodes.CRITICAL);
+		expect(result.message).toContain('no JSON object');
+	});
+
+	test('survives lists and upstreams that are not arrays', async () => {
+		const result = await check(
+			healthyRoutes({
+				'/api/lists': ok({lists: 'not-an-array'}),
+				'/api/stats/upstreams': ok({upstreams: 'not-an-array'}),
+			}),
+		);
+		expect(result.code).toBe(NagiosReturnCodes.OK);
+	});
+
+	test('survives array entries that are not objects', async () => {
+		const result = await check(
+			healthyRoutes({
+				'/api/lists': ok({lists: [null, 'x', listEntry({status: 4})]}),
+				'/api/stats/upstreams': ok({upstreams: [null, 3, upstream()]}),
+			}),
+		);
+		expect(result.code).toBe(NagiosReturnCodes.CRITICAL);
+		expect(result.message).toContain('list 1 unavailable');
+	});
+
+	test('survives a messages array of non-objects', async () => {
+		const result = await check(
+			healthyRoutes({
+				'/api/info/messages/count': ok({count: 1}),
+				'/api/info/messages': ok({messages: 'oops'}),
+			}),
+		);
+		expect(result.code).toBe(NagiosReturnCodes.WARNING);
+		expect(result.message).toContain('1 message(s), text unavailable');
+	});
+
+	test('sends an all-digit password verbatim', async () => {
+		// The loader's coerceParams turns a numeric-looking string into a Number,
+		// so a PIN-style password arrives as a number and would be serialised as
+		// a JSON number rather than the string FTL expects.
+		const coerced = coerceParams({apiKey: '80431'}).apiKey;
+		expect(typeof coerced).toBe('number');
+
+		const request = makeRequest(healthyRoutes());
+		await checkPihole(
+			{baseUrl: 'http://x', apiKey: coerced as unknown as string},
+			request,
+		);
+		const authCall = request.mock.calls.find(([url]) =>
+			(url as string).endsWith('/api/auth'),
+		);
+		expect(authCall?.[1].body).toBe('{"password":"80431"}');
+	});
+
+	test('never passes a zero timeout to the transport', async () => {
+		// Node reads a socket timeout of 0 as "no timeout".
+		const request = makeRequest(healthyRoutes());
+		await checkPihole({...baseParams, timeoutMs: 0}, request);
+		for (const [, options] of request.mock.calls) {
+			expect(options.timeoutMs).toBeGreaterThanOrEqual(1000);
+		}
+	});
+
 	test('reports blocking as unknown when the field is absent', async () => {
 		const result = await check(healthyRoutes({'/api/dns/blocking': ok({})}));
 		expect(result.code).toBe(NagiosReturnCodes.CRITICAL);
@@ -623,6 +725,14 @@ describe('evaluateVersions', () => {
 		expect(result.outdated).toEqual(['ftl v6.9.1 (latest v6.10)']);
 	});
 
+	test('detects docker image drift', () => {
+		const result = evaluateVersions({
+			version: versionPayload('docker', '2026.06.0', '2026.12.0'),
+		});
+		expect(result.code).toBe(NagiosReturnCodes.WARNING);
+		expect(result.outdated).toEqual(['docker 2026.06.0 (latest 2026.12.0)']);
+	});
+
 	test('ignores components without a remote version', () => {
 		expect(
 			evaluateVersions({
@@ -722,12 +832,24 @@ describe('checkPihole severity aggregation', () => {
 
 	test('unknown does not outrank critical', async () => {
 		// Nagios codes are not monotonic: UNKNOWN is 3 and CRITICAL is 2, so a
-		// naive maximum would report the less severe state.
+		// naive maximum would report UNKNOWN. The two codes must come from
+		// *different* checks; evaluateLists collapses its own statuses before
+		// aggregation, so a single list cannot exercise the ranking.
 		const result = await check(
 			healthyRoutes({
-				'/api/lists': ok({
-					lists: [listEntry({id: 1, status: 0}), listEntry({id: 2, status: 4})],
-				}),
+				'/api/dns/blocking': ok({blocking: 'disabled'}),
+				'/api/lists': ok({lists: [listEntry({id: 1, status: 0})]}),
+			}),
+		);
+		expect(result.code).toBe(NagiosReturnCodes.CRITICAL);
+	});
+
+	test('critical still wins when it arrives after unknown', async () => {
+		// Same ranking, opposite arrival order, to pin down the reduce.
+		const result = await check(
+			healthyRoutes({
+				'/api/lists': ok({lists: [listEntry({id: 1, status: 0})]}),
+				'/api/info/ftl': ok({ftl: {uptime: 3_600_000, database: {gravity: 0}}}),
 			}),
 		);
 		expect(result.code).toBe(NagiosReturnCodes.CRITICAL);
@@ -890,6 +1012,22 @@ describe('piholeRequest', () => {
 		await expect(
 			piholeRequest(`${baseUrl}/api/hang`, {timeoutMs: 60}),
 		).rejects.toThrow(/timed out/);
+	});
+
+	test('rejects when the server trickles the body forever', async () => {
+		// `timeout` on http.request is a socket *idle* timeout, and every chunk
+		// re-arms it. Without a separate deadline this request never settles,
+		// which for a monitoring check is worse than failing.
+		handlers.set('/api/trickle', (_req, res) => {
+			res.writeHead(200, {'Content-Type': 'application/json'});
+			const timer = setInterval(() => res.write(' '), 20);
+			res.on('close', () => clearInterval(timer));
+		});
+		const start = Date.now();
+		await expect(
+			piholeRequest(`${baseUrl}/api/trickle`, {timeoutMs: 150}),
+		).rejects.toThrow(/timed out/);
+		expect(Date.now() - start).toBeLessThan(1500);
 	});
 
 	test('rejects when nothing is listening', async () => {
