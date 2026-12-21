@@ -1,0 +1,6 @@
+{
+	"name": "check_pihole",
+	"version": "1.0.0",
+	"entry": "check_pihole.ts",
+	"hash": "7aca312f5c065c31e4358360a28ab967f9fe2138992fe924fb6095b4b364aa21"
+}
