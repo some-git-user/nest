@@ -238,13 +238,15 @@ nest plugins hash</code></pre>
 <h2>Return Codes</h2>
 <ul>
   <li><strong>OK</strong> – Endpoint reachable and all configured thresholds are healthy</li>
-  <li><strong>WARNING</strong> – CPU load, free space, or optional update checks crossed warning thresholds, or the TLS certificate could not be verified (the check retries without verification and still reports the metrics)</li>
+  <li><strong>WARNING</strong> – CPU load, free space, or optional update checks crossed warning thresholds; the TLS certificate could not be verified; or Nextcloud reported maintenance mode</li>
   <li><strong>CRITICAL</strong> – CPU load or free space crossed critical thresholds</li>
   <li><strong>UNKNOWN</strong> – Request failed, authorization failed, or the response payload was not usable</li>
 </ul>
 
 <h2>TLS / certificate handling</h2>
-<p>The first request verifies the server's TLS certificate. If that fails specifically because of a certificate problem (self-signed, expired, hostname mismatch, untrusted issuer), the plugin retries once without certificate verification so the instance is still monitored. The certificate problem is then reported as a <strong>WARNING</strong> and shown alongside the collected metrics rather than hiding them. If the retry also fails, only the certificate problem is reported. Non-TLS failures (timeouts, HTTP errors, malformed payloads) are reported as <strong>UNKNOWN</strong> and are never retried insecurely.</p>` as HtmlTemplateString,
+<p>The first request verifies the server's TLS certificate. If that fails specifically because of a certificate problem (self-signed, expired, hostname mismatch, untrusted issuer), the plugin retries once without certificate verification so the instance is still monitored. The certificate problem is then reported as a <strong>WARNING</strong> and shown alongside the collected metrics rather than hiding them. If the retry also fails, only the certificate problem is reported. Non-TLS failures (timeouts, HTTP errors, malformed payloads) are reported as <strong>UNKNOWN</strong> and are never retried insecurely.</p>
+<h2>Maintenance mode</h2>
+<p>When Nextcloud returns HTTP 503 with <code>X-Nextcloud-Maintenance-Mode: 1</code>, the plugin reports <strong>WARNING</strong> and includes <code>Retry-After</code> when supplied. Other HTTP errors are not reclassified as maintenance mode. If a reverse proxy strips the maintenance header, the check remains <strong>UNKNOWN</strong>.</p>` as HtmlTemplateString,
 };
 
 const usageMessage = (): string =>
@@ -281,6 +283,44 @@ const readNumber = (value: unknown): number | undefined => {
 
 const readString = (value: unknown): string | undefined =>
 	typeof value === 'string' && value.trim().length > 0 ? value : undefined;
+
+type MaintenanceDetails = {
+	status: number;
+	statusText: string;
+	retryAfter?: string;
+};
+
+export class NextcloudMaintenanceError extends Error {
+	constructor(readonly details: MaintenanceDetails) {
+		super(`HTTP ${details.status} ${details.statusText}`.trim());
+	}
+}
+
+const maintenanceResult = (details: MaintenanceDetails): PluginReturn => {
+	const statusLine = `${details.status} ${details.statusText}`.trim();
+	const retryDetail = details.retryAfter
+		? `; Retry-After: ${details.retryAfter}`
+		: '';
+	return {
+		message: `Nextcloud maintenance mode: HTTP ${statusLine}${retryDetail}.`,
+		code: NagiosReturnCodes.WARNING,
+	};
+};
+
+const getMaintenanceResult = (response: Response): PluginReturn | undefined => {
+	if (
+		response.status !== 503 ||
+		response.headers?.get('x-nextcloud-maintenance-mode') !== '1'
+	) {
+		return undefined;
+	}
+
+	return maintenanceResult({
+		status: response.status,
+		statusText: response.statusText,
+		retryAfter: response.headers.get('retry-after') ?? undefined,
+	});
+};
 
 const hasUpdateValue = (value: unknown): boolean => {
 	if (value === null || value === undefined) {
@@ -574,15 +614,26 @@ export const insecureHttpsFetch: InsecureFetch = (url, headers) =>
 			},
 			(response) => {
 				const statusCode = response.statusCode ?? 0;
+				const statusText = response.statusMessage ?? '';
 				const chunks: Buffer[] = [];
 				response.on('data', (chunk: Buffer) => chunks.push(chunk));
 				response.on('end', () => {
 					if (statusCode < 200 || statusCode >= 300) {
-						reject(
-							new Error(
-								`HTTP ${statusCode} ${response.statusMessage ?? ''}`.trim(),
-							),
-						);
+						if (
+							statusCode === 503 &&
+							response.headers?.['x-nextcloud-maintenance-mode'] === '1'
+						) {
+							const retryAfter = readString(response.headers['retry-after']);
+							reject(
+								new NextcloudMaintenanceError({
+									status: statusCode,
+									statusText,
+									retryAfter,
+								}),
+							);
+							return;
+						}
+						reject(new Error(`HTTP ${statusCode} ${statusText}`.trim()));
 						return;
 					}
 					const body = Buffer.concat(chunks).toString('utf8');
@@ -799,6 +850,10 @@ export const checkNextcloudServerinfo = async (
 		});
 
 		if (!response.ok) {
+			const maintenanceResult = getMaintenanceResult(response);
+			if (maintenanceResult) {
+				return maintenanceResult;
+			}
 			return {
 				message: `Nextcloud serverinfo request failed: ${response.status} ${response.statusText}.`,
 				code: NagiosReturnCodes.UNKNOWN,
@@ -814,6 +869,9 @@ export const checkNextcloudServerinfo = async (
 				payloadUnknown = await insecureFetch(endpointUrl, buildHeaders(params));
 				certWarning = `SSL certificate issue: ${tlsErrorDetail(error)}`;
 			} catch (retryError) {
+				if (retryError instanceof NextcloudMaintenanceError) {
+					return maintenanceResult(retryError.details);
+				}
 				return {
 					message: `Nextcloud serverinfo WARNING: SSL certificate issue - ${tlsErrorDetail(retryError)}`,
 					code: NagiosReturnCodes.WARNING,

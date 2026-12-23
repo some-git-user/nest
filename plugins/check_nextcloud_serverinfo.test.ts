@@ -1,5 +1,6 @@
 import {NagiosReturnCodes} from '../src/types/nagios';
 import {
+	NextcloudMaintenanceError,
 	buildHeaders,
 	checkNextcloudServerinfo,
 	getStatusText,
@@ -77,14 +78,23 @@ type HealthyResponse = {
 
 const mockFetch = (
 	jsonValue: unknown,
-	init?: {ok?: boolean; status?: number; statusText?: string},
+	init?: {
+		ok?: boolean;
+		status?: number;
+		statusText?: string;
+		headers?: Record<string, string>;
+	},
 ): jest.MockedFunction<typeof fetch> => {
 	const mockedResponse = {
 		ok: init?.ok ?? true,
 		status: init?.status ?? 200,
 		statusText: init?.statusText ?? 'OK',
+		headers: new Headers(init?.headers),
 		json: jest.fn().mockResolvedValue(jsonValue),
-	} satisfies Pick<Response, 'ok' | 'status' | 'statusText' | 'json'>;
+	} satisfies Pick<
+		Response,
+		'ok' | 'status' | 'statusText' | 'headers' | 'json'
+	>;
 	const fetchMock = jest
 		.fn()
 		.mockResolvedValue(
@@ -752,6 +762,33 @@ describe('checkNextcloudServerinfo plugin', () => {
 		).toBe(true);
 	});
 
+	test('reports maintenance mode when the insecure retry receives it', async () => {
+		const fetchError = new Error('fetch failed') as Error & {cause?: unknown};
+		fetchError.cause = new Error('self-signed certificate');
+		global.fetch = jest.fn().mockRejectedValue(fetchError);
+		const insecureFetch = jest.fn().mockRejectedValue(
+			new NextcloudMaintenanceError({
+				status: 503,
+				statusText: 'Service Unavailable',
+				retryAfter: '120',
+			}),
+		);
+
+		const result = await checkNextcloudServerinfo(
+			{
+				baseUrl: 'https://cloud.example.com',
+				token: 'monitoring-token',
+			},
+			undefined,
+			insecureFetch,
+		);
+
+		expect(result.code).toBe(NagiosReturnCodes.WARNING);
+		expect(result.message).toBe(
+			'Nextcloud maintenance mode: HTTP 503 Service Unavailable; Retry-After: 120.',
+		);
+	});
+
 	test('reports a WARNING with no metrics when the insecure retry also fails', async () => {
 		const sslError = new Error('self-signed certificate');
 		(sslError as NodeJS.ErrnoException).code = 'DEPTH_ZERO_SELF_SIGNED_CERT';
@@ -1104,6 +1141,53 @@ describe('checkNextcloudServerinfo plugin', () => {
 		expect(result.message).toContain('Usage:');
 	});
 
+	test('reports maintenance mode with retry information', async () => {
+		mockFetch(
+			{Some: 'response'},
+			{
+				ok: false,
+				status: 503,
+				statusText: 'Service Unavailable',
+				headers: {
+					'X-Nextcloud-Maintenance-Mode': '1',
+					'Retry-After': '120',
+				},
+			},
+		);
+
+		const result = await checkNextcloudServerinfo({
+			baseUrl: 'https://cloud.example.com',
+			token: 'monitoring-token',
+		});
+
+		expect(result.code).toBe(NagiosReturnCodes.WARNING);
+		expect(result.message).toBe(
+			'Nextcloud maintenance mode: HTTP 503 Service Unavailable; Retry-After: 120.',
+		);
+	});
+
+	test('reports maintenance mode without retry information', async () => {
+		mockFetch(
+			{Some: 'response'},
+			{
+				ok: false,
+				status: 503,
+				statusText: 'Service Unavailable',
+				headers: {'X-Nextcloud-Maintenance-Mode': '1'},
+			},
+		);
+
+		const result = await checkNextcloudServerinfo({
+			baseUrl: 'https://cloud.example.com',
+			token: 'monitoring-token',
+		});
+
+		expect(result.code).toBe(NagiosReturnCodes.WARNING);
+		expect(result.message).toBe(
+			'Nextcloud maintenance mode: HTTP 503 Service Unavailable.',
+		);
+	});
+
 	test('handles HTTP response status errors gracefully', async () => {
 		mockFetch(
 			{Some: 'response'},
@@ -1118,6 +1202,23 @@ describe('checkNextcloudServerinfo plugin', () => {
 		expect(result.code).toBe(3);
 		expect(result.message).toContain('503');
 		expect(result.message).toContain('Service Unavailable');
+	});
+
+	test('handles a non-2xx response without headers', async () => {
+		global.fetch = jest.fn().mockResolvedValue({
+			ok: false,
+			status: 503,
+			statusText: 'Service Unavailable',
+			json: jest.fn(),
+		} as unknown as Response);
+
+		const result = await checkNextcloudServerinfo({
+			baseUrl: 'https://cloud.example.com',
+			token: 'monitoring-token',
+		});
+
+		expect(result.code).toBe(NagiosReturnCodes.UNKNOWN);
+		expect(result.message).toContain('503 Service Unavailable');
 	});
 
 	test('handles readNumber with invalid string values', async () => {

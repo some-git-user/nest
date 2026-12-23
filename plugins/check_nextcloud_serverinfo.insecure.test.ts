@@ -10,6 +10,12 @@ jest.mock('https');
 
 const mockedRequest = jest.mocked(https.request);
 
+type MockResponse = EventEmitter & {
+	statusCode?: number;
+	statusMessage?: string;
+	headers?: Record<string, string | string[] | undefined>;
+};
+
 /**
  * A fake `ClientRequest`: an EventEmitter with `destroy`/`end` spies, matching
  * what `insecureHttpsFetch` relies on.
@@ -41,7 +47,7 @@ const makeRequest = (): EventEmitter & {
  */
 const wireRequest = (
 	request: EventEmitter & {destroy: jest.Mock; end: jest.Mock},
-	response?: EventEmitter & {statusCode?: number; statusMessage?: string},
+	response?: MockResponse,
 ): void => {
 	mockedRequest.mockImplementation((_options: unknown, cb?: unknown) => {
 		// Only invoke the response callback when a response exists; the
@@ -139,6 +145,33 @@ describe('insecureHttpsFetch', () => {
 		});
 
 		await expect(promise).rejects.toThrow('HTTP 503 Service Unavailable');
+	});
+
+	test('preserves maintenance headers on a non-2xx response', async () => {
+		const request = makeRequest();
+		const response = new EventEmitter() as MockResponse;
+		response.statusCode = 503;
+		response.statusMessage = 'Service Unavailable';
+		response.headers = {
+			'x-nextcloud-maintenance-mode': '1',
+			'retry-after': '120',
+		};
+		wireRequest(request, response);
+
+		const promise = insecureHttpsFetch('https://cloud.example.com/info', {});
+
+		setImmediate(() => {
+			response.emit('data', Buffer.from('maintenance'));
+			response.emit('end');
+		});
+
+		await expect(promise).rejects.toMatchObject({
+			details: {
+				status: 503,
+				statusText: 'Service Unavailable',
+				retryAfter: '120',
+			},
+		});
 	});
 
 	test('rejects when the body is not valid JSON', async () => {
