@@ -1,0 +1,6 @@
+{
+	"name": "check_disk_io",
+	"version": "1.0.0",
+	"entry": "check_disk_io.ts",
+	"hash": "570b445dee0ccde418aa57265de90209fd13f01a91a13cb8d1a8605f89da802a"
+}
