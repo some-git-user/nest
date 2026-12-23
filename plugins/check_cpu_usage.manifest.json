@@ -1,0 +1,6 @@
+{
+	"name": "check_cpu_usage",
+	"version": "1.0.0",
+	"entry": "check_cpu_usage.ts",
+	"hash": "edec69bb0c0d3965a396d30fb31a0e6214e341e8ce3383fd3517cf9a253cfc09"
+}

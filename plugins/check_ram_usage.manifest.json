@@ -1,0 +1,6 @@
+{
+	"name": "check_ram_usage",
+	"version": "1.0.0",
+	"entry": "check_ram_usage.ts",
+	"hash": "ab55a31f37ee07a506d300e646c20f0e88931b96397696243be0dbd813688685"
+}

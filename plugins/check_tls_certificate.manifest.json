@@ -1,0 +1,6 @@
+{
+	"name": "check_tls_certificate",
+	"version": "1.0.0",
+	"entry": "check_tls_certificate.ts",
+	"hash": "f2090ee716002f40ffb3180637f5e6b63896dafcf285324011301876cb66dd4f"
+}

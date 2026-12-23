@@ -1,7 +1,9 @@
+import {execFileSync} from 'child_process';
 import fs from 'fs';
 import http from 'http';
 import https from 'https';
 import type {AddressInfo} from 'net';
+import os from 'os';
 import path from 'path';
 import {coerceParams} from '../src/controllers/dynamic-routes/helpers';
 import {NagiosReturnCodes} from '../src/types/nagios';
@@ -1083,17 +1085,41 @@ describe('piholeRequest', () => {
 });
 
 describe('piholeRequest over https', () => {
-	let server: https.Server;
+	let server: https.Server | undefined;
 	let baseUrl = '';
+	let temporaryDirectory: string | undefined;
 
-	// The repository ships a self-signed certificate for localhost. Accepting it
-	// without a CA is the whole point: Pi-hole is usually reached over plain HTTP
-	// or with a self-signed certificate, and the plugin must not fail on either.
+	// Generate the certificate locally: certs/ is gitignored and is not present
+	// on CI runners. The test must not depend on developer machine files.
 	beforeAll(async () => {
+		temporaryDirectory = fs.mkdtempSync(
+			path.join(os.tmpdir(), 'nest-pihole-tls-'),
+		);
+		const keyPath = path.join(temporaryDirectory, 'key.pem');
+		const certPath = path.join(temporaryDirectory, 'cert.pem');
+		execFileSync(
+			'openssl',
+			[
+				'req',
+				'-x509',
+				'-newkey',
+				'rsa:2048',
+				'-nodes',
+				'-days',
+				'1',
+				'-subj',
+				'/CN=localhost',
+				'-keyout',
+				keyPath,
+				'-out',
+				certPath,
+			],
+			{stdio: 'ignore'},
+		);
 		server = https.createServer(
 			{
-				key: fs.readFileSync(path.resolve('certs/nest-key.pem')),
-				cert: fs.readFileSync(path.resolve('certs/nest-cert.pem')),
+				key: fs.readFileSync(keyPath),
+				cert: fs.readFileSync(certPath),
 			},
 			(_req, res) => {
 				res.writeHead(200, {'Content-Type': 'application/json'});
@@ -1101,14 +1127,19 @@ describe('piholeRequest over https', () => {
 			},
 		);
 		await new Promise<void>((resolve) =>
-			server.listen(0, '127.0.0.1', resolve),
+			server?.listen(0, '127.0.0.1', resolve),
 		);
 		const address = server.address() as AddressInfo;
 		baseUrl = `https://127.0.0.1:${address.port}`;
 	});
 
 	afterAll(async () => {
-		await new Promise<void>((resolve) => server.close(() => resolve()));
+		if (server) {
+			await new Promise<void>((resolve) => server?.close(() => resolve()));
+		}
+		if (temporaryDirectory) {
+			fs.rmSync(temporaryDirectory, {recursive: true, force: true});
+		}
 	});
 
 	test('accepts a self-signed certificate', async () => {
