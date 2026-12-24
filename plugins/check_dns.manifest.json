@@ -1,0 +1,6 @@
+{
+	"name": "check_dns",
+	"version": "1.0.0",
+	"entry": "check_dns.ts",
+	"hash": "6788ef4c27f826bf762ebbdb8992aefdefc6f229fafafff3b778779925070a39"
+}
