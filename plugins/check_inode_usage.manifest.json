@@ -1,0 +1,6 @@
+{
+	"name": "check_inode_usage",
+	"version": "1.0.0",
+	"entry": "check_inode_usage.ts",
+	"hash": "0758e0e47b519436c6327c5ae88ffb3e7294ce1264e542ad6d614a96def3ca1b"
+}
