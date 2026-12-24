@@ -1,0 +1,6 @@
+{
+	"name": "check_http_service",
+	"version": "1.0.0",
+	"entry": "check_http_service.ts",
+	"hash": "d20649e664329b71f3dd602372c84ee361d5ea9377f14d0b6575fe7c54d493d0"
+}
